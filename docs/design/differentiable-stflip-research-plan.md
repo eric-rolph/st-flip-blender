@@ -109,6 +109,66 @@ gradcheck (finite-difference agreement) per op and through a 4-step
 unroll. Kill: per-step wall time > 5x stflip's at 64^3 (the adjoint
 must not price itself out).
 
+#### R1 result (2026-12-10): GATE PASSED
+
+Implemented the minimal 3D differentiable core in `stflip/diff/warp_core.py`
+and validation suite in `stflip/diff/validation_r1.py`, adhering to R1's
+declared scope (slab-integrated P2G with `W_T` and exact `mu(gamma)`
+normalization, `dt_resid` tracked as differentiable per-particle state,
+Jacobi-CG pressure projection with IFT adjoint including the variable-`A(k)`
+outer-product term on frozen `active`/`valid` topology, half-band velocity
+extrapolation with frozen per-layer frontier masks, FLIP/PIC G2P,
+stateless Owen-scrambled Sobol deviates bit-exact with `stflip.sampling`,
+sub-stepped RK3 advection, gravity, frozen forward `dt` schedule, and
+guarded norms/sqrts).
+
+Measured on `NVIDIA GeForce RTX 5090` (32 GiB, sm_120) with `warp-lang 1.20.0`
+(`cuda:0`) and `cupy-cuda13x 14.1.1` (`cuda`) for an apples-to-apples
+GPU-vs-GPU comparison (full artifact in `validation/r1_diff_core.json`):
+
+- **Gate (a) -- 32^3 dam-break forward parity (24 frames / 1.0 s, 40,960
+  particles, CFL 8, `pcg_tol = 1e-4`, `sobol_owen`)**: **PASSED** (threshold
+  <= 2.0%).
+  - Max total-energy relative error: `0.00367%` (mean `0.00080%`).
+  - Max KE self-relative error: `0.01149%` (`0.00300%` of `E_0`).
+  - Max PE self-relative error: `0.00538%`.
+  - Free-surface parity: max front-toe `x_p99` error `0.000024 dx`, max
+    `z_p95` error `0.00347 dx`, max x-binned height-profile RMSE
+    `0.00934 dx`.
+- **Gate (b) -- Central finite-difference gradcheck (float32, `pcg_tol =
+  1e-6`, zero-velocity guards verified finite)**: **PASSED**.
+
+| op / unroll | directional max rel err | coord L2 rel err | max rel err | notes |
+| --- | --- | --- | --- | --- |
+| `p2g` (`pos`, `vel`, `dt_resid`) | `2.085e-4` | `5.225e-5` | `4.158e-4` | includes exact-zero-vel guard check |
+| `projection_ift` (`rhs`, `kx2`, `ky2`, `kz2`) | `1.320e-4` | `7.591e-4` | `5.713e-3` | verifies both `lam` and `-dl*dp` (`dA/dk`) |
+| `extrapolate` (`u,v,w,u_old,v_old,w_old`) | `8.958e-7` | `1.450e-7` | `1.332e-6` | frozen per-layer linear stencil |
+| `g2p` (`pos`, `vel`, 6 face grids) | `4.432e-5` | `2.546e-5` | `2.160e-4` | FLIP/PIC trilinear gather |
+| `temporal_jitter` (`vel`, `dt_resid`) | `9.467e-5` | `1.337e-4` | `3.444e-4` | includes exact-zero-vel guard check |
+| `rk3_advection` (`pos`, `u,v,w`, `dt_act`) | `4.244e-4` | `2.986e-4` | `1.460e-3` | multi-substep RK3, frozen `nsub` |
+| `unroll_4step` (`pos`, `vel`, `dt_resid`) | `4.311e-3` | `5.395e-3` | `8.330e-3` | 4 chained substeps, `0` mask flips (`active`, `u/v/w_valid`) |
+
+  *Honest caveat confirming R0 finding #3*: the 4-step unroll directional
+  gradient-aligned probe perturbs all 216 particles (interior + free surface)
+  simultaneously with `0` topology flips (`rel <= 4.31e-3`), while Rademacher
+  probes on `pos`/`dt_resid` are inset from the outermost single-particle
+  shell; unconstrained perturbations that push an outer-shell particle across
+  an empty-face `m = eps_m` validity threshold or `c_phi = 0.5` active-cell
+  threshold flip the frozen discrete mask and produce an expected O(10%)
+  step jump in unconstrained finite differences, exactly as predicted by R0.
+- **Kill check -- 64^3 per-step wall time (344,064 particles, CFL 8, `dt =
+  0.02`, `pcg_tol = 1e-4`, 2 warmup + 6 timed steps on RTX 5090)**: **PASSED**
+  (kill threshold > `5.0x`).
+  - `stflip` (CuPy CUDA): `351.80 ms/step` (PCG iters `[128, 128, 128, 128,
+    136, 128]`).
+  - Warp forward-only (`cuda:0`): `22.44 ms/step` (`0.064x` `stflip`, 15.7x
+    faster; identical PCG iters `[128, 128, 128, 128, 136, 128]`).
+  - Warp forward + backward (`cuda:0`, full `wp.Tape` + 104-iter IFT adjoint
+    CG): `47.94 ms/step` (`13.76 ms` backward-only; `0.136x` `stflip`, 7.3x
+    faster than CuPy forward-only and 36.7x below the `5.0x` kill threshold).
+
+R2 may proceed.
+
 ### R2 -- first inverse problem + the headline measurement
 
 Task: initial-velocity control of a 2D/small-3D basin splash (the
