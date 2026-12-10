@@ -187,6 +187,91 @@ time than CFL 1. Kill: gradient SNR at CFL 16 is WORSE (large steps
 could in principle roughen the loss landscape -- if the data says so,
 the thesis is dead and we publish the negative honestly).
 
+#### R2 result (2026-12-10): KILL TRIGGERED AT CFL 16 (HEADLINE THESIS REFUTED; CFL 4 SWEET SPOT MEASURED)
+
+Implemented the pre-registered 3D basin-splash initial-velocity inverse-control
+benchmark and CFL `{1, 4, 16}` telemetry harness in
+`stflip/diff/validation_r2.py` on the R1 Warp differentiable core
+(`stflip/diff/warp_core.py`, `NVIDIA GeForce RTX 5090`, `cuda:0`,
+`warp-lang 1.20.0`; full raw and summary artifact in
+`validation/r2_cfl_control.json`).
+
+**Setup:** `32 x 16 x 32` 3D basin (`dx = 1/32`, `32,768` particles in a
+`0.25 m` pool, `ppc = 8`, `flip_blend = 0.98`, `pcg_tol = 1e-4`,
+`sobol_owen` temporal jitter), `18` continuous initial-velocity parameters
+(`6` smooth 3D Gaussian impulse stations), physical horizon `T = 0.48 s`,
+differentiable terminal objective on render-resynced positions
+(`advect_rk3(..., dt_resid)` per R0 finding #2) + velocities combining
+splash centroid, smooth LogSumExp crest height (`beta = 5`), soft elevated
+catch-zone mass, and specific kinetic energy.  Optimized with Adam
+(`lr = 0.35`, `beta1 = 0.9`, `beta2 = 0.999`, `grad_clip_norm = 50.0`,
+`theta_clip = [-8, 8]`, `35` iterations) across `3` independent Owen jitter
+seeds (`0, 1, 2`); gradient SNR measured across `5` Owen jitter seeds
+(`0..4`, `10` pairs) and neighboring horizons `T +/- 0.02 s`.
+
+- **(a) & (d) Inverse-control convergence & wall-clock cost (`T = 0.48 s`, 3 Owen seeds, 35 Adam iters):**
+
+| CFL target | mean steps (realized CFL) | L0 -> L_best (reduction) | CFL-1 ref transfer loss | 90% solved seeds (iters / wall time) | ms / iter | 35-iter wall | `|g|` med / max (`max/med`) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **CFL 1** | `87.9` (`0.97`, max `1.45`) | `1.3380 -> 0.0608` (`95.5%`) | `0.0608 +/- 0.0121` | `3/3` (`24.0` it / `43.56 s`) | `1837.0 ms` | `64.29 s` | `0.0794` / `0.348` (`3.05x`) |
+| **CFL 4** | `16.0` (`3.52`, max `6.71`) | `1.3861 -> 0.0618` (`95.5%`) | `0.0528 +/- 0.0060` | `3/3` (`27.3` it / `11.00 s`) | `417.4 ms` | `14.61 s` | `0.0994` / `0.607` (`4.34x`) |
+| **CFL 16** | `4.2` (`12.93`, max `46.51`) | `1.4102 -> 0.8209` (`41.7%`) | `0.7897 +/- 0.3555` | `0/3` (not reached) | `187.4 ms` | `6.56 s` | `0.5278` / `6.05e8` (`2.49e8x`) |
+
+- **(b) Gradient SNR (pairwise cosine similarity & vector SNR across 5 Owen seeds and neighboring horizons `T = 0.46, 0.48, 0.50 s`):**
+
+| metric | CFL 1 | CFL 4 | CFL 16 |
+| --- | --- | --- | --- |
+| `theta_0` fixed-schedule seed cos (vec SNR) | `0.9924` (`8.85`) | `0.9967` (`18.59`) | `0.1694` (`0.57`) |
+| `theta_0` adaptive-schedule seed cos (vec SNR) | `0.9902` (`9.99`) | `0.9499` (`4.59`) | `0.0259` (`0.47`) |
+| `theta_mid` fixed-schedule seed cos (vec SNR) | `0.9978` (`21.95`) | `0.9964` (`16.74`) | `0.1507` (`0.66`) |
+| `theta_0` neighboring-horizon cos (`dT = 0.02 s`) | `0.9861` | `0.9943` | `0.2279` |
+
+- **(b2) Horizon-scaling sweep (`T in {0.32, 0.48, 0.80, 1.12} s`, matched fixed `16:4:1` step ratios, 5 Owen seeds at `theta_0`):**
+
+| horizon `T` (steps 1/4/16) | CFL 1 cos (`|g|`) | CFL 4 cos (`|g|`) | CFL 16 cos (`|g|`) |
+| --- | --- | --- | --- |
+| `0.32 s` (`32 / 8 / 2`) | `0.9988` (`0.0606`) | `0.9979` (`0.0651`) | `0.9855` (`0.0976`) |
+| `0.48 s` (`48 / 12 / 3`) | `0.9924` (`0.0511`) | `0.9967` (`0.0671`) | `0.1698` (`0.1688`) |
+| `0.80 s` (`80 / 20 / 5`) | `0.9694` (`0.0636`) | `0.7950` (`0.0498`) | `-0.0019` (`2.88`) |
+| `1.12 s` (`112 / 28 / 7`) | `0.9341` (`0.0702`) | `0.6017` (`0.0394`) | `0.0125` (`782.4`, max `2882.7`) |
+
+- **(c) Topology-flip & conditioning diagnostics (`T = 0.48 s`, fixed `48 / 12 / 3` steps, perturbation `||dtheta|| = 0.05`):**
+  - Perturbation `active`-cell flip fraction (mean / max): CFL 1 `0.36% / 0.76%`, CFL 4 `0.39% / 0.80%`, CFL 16 `0.56% / 1.21%`.
+  - Cross-seed `active`-cell difference at final step (seed 0 vs 1): CFL 1 `0.25%`, CFL 4 `1.06%` (`4.2x`), CFL 16 `4.65%` (`18.3x`).
+  - Step-to-step temporal `active`-cell churn within a rollout: CFL 1 `0.99%`, CFL 4 `3.82%`, CFL 16 `27.24%` (`27.5x`).
+  - During optimization (`35` iters x `3` seeds), CFL 1 and CFL 4 required `0%` gradient clipping (`|g|` stayed `<= 0.61`), while CFL 16 suffered `6.05e8` gradient blow-up spikes (`2.86%` clipped).
+
+- **Honest verdict & root-cause diagnosis:**
+  1. **Pre-registered CFL 16 headline thesis is REFUTED (Kill triggered).**
+     At CFL 16, gradient SNR is strictly WORSE than CFL 1 on every single metric
+     (`0.026`–`0.228` vs `0.986`–`0.998` at `T = 0.48 s`, collapsing to
+     `cos ~ 0` with `> 10,000x` gradient blow-up by `T = 1.12 s`), and the
+     control task fails (`0/3` seeds reach 80% or 90% reduction; CFL-1 transfer
+     loss `0.7897` is `13.0x` worse than CFL 1's `0.0608`).  The failure
+     mechanism is structural, not an AD bug (verified against central finite
+     differences): (i) Owen temporal jitter displacement scales as
+     `O(gamma * xi * dt)`, scrambling free-surface topology `18.3x` more across
+     seeds at CFL 16; (ii) large macro-steps do NOT shorten the inner RK3
+     advection Jacobian chain (`cfl_local = 1.0` still chains `~16-32` RK3
+     substeps through a frozen extrapolated velocity field, amplifying shear
+     and wall-impact sensitivity); and (iii) `27.2%` of active cells turn over
+     per step, invalidating the frozen-topology linear neighborhood at
+     optimizer step scales.  Meanwhile, CFL-1 FLIP did not exhibit Jacobian
+     blow-up over `T <= 1.12 s` (`112` steps, `|g| = 0.05-0.07`,
+     `cos >= 0.934`).
+  2. **Measured CFL 4 sweet spot (honest secondary finding).**  Moderate
+     large-step differentiation at **CFL 4** solved the identical 3D control
+     problem on `3/3` seeds (`95.5%` reduction, CFL-1 reference transfer loss
+     `0.0528` vs CFL 1's `0.0608`) in **`11.00 s` vs `43.56 s` (`3.96x` faster
+     wall-clock to 90% convergence, `4.40x` faster per iteration)** with
+     `0.95`–`0.997` gradient cosine SNR and zero gradient clipping at
+     `T = 0.48 s` (before jitter-driven SNR decay appears past `T >= 0.80 s`).
+  3. **Governance consequence:** Per the pre-registered kill rule, **R3 is
+     HOLD / NOT FUNDED under the original CFL-16 thesis.**  Any future
+     re-opening of R3 must explicitly re-scope around the measured `CFL ~ 4`
+     differentiation envelope (up to `~0.5 s` unroll windows) and justify its
+     `~4x` speedup against the maintenance cost of a second solver core.
+
 ### R3 -- hybrid corrector (the talk's central recipe)
 
 Coarse ST-FLIP (32^3-48^3) + NN corrector (additive, post-projection)
