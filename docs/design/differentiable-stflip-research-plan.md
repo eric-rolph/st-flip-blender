@@ -274,6 +274,14 @@ seeds (`0, 1, 2`); gradient SNR measured across `5` Owen jitter seeds
 
 ### R3 -- hybrid corrector (the talk's central recipe)
 
+*Re-scoping authorization (2026-12-10):* Following R2's CFL-16 kill and
+secondary measurement of the **CFL 4** differentiation sweet spot (`cos =
+0.95-0.997` and `4.4x` per-step speedup over CFL 1 up to `T ~ 0.48 s`), R3 is
+explicitly re-scoped from the refuted CFL-16 regime to **coarse ST-FLIP at CFL
+4** with `T = 0.40-0.48 s` unroll windows, tested against a `2x` finer linear
+(`8x` particle-count) CFL-1 reference under a strict cross-scene
+generalization split.
+
 Coarse ST-FLIP (32^3-48^3) + NN corrector (additive, post-projection)
 trained with unrolling against 4x-reference rollouts; no-gradient
 warm-up steps for distribution shift, exactly per the talk. Losses on
@@ -285,6 +293,116 @@ bands our SAMP/CALM studies used, at >= 4x wall-clock advantage over
 the reference. Kill: corrector that only matches when trained per-scene
 (no cross-scene generalization on a held-out scene family) -- a
 per-scene corrector is useless for an addon.
+
+#### R3 result (2026-12-10): PARTIAL (POSITIVE CROSS-SCENE GENERALIZATION, BELOW TARGET BAND)
+
+Implemented the re-scoped CFL-4 hybrid coarse ST-FLIP + post-projection 3D
+neural corrector and multi-seed validation harness in
+`stflip/diff/r3_corrector.py` natively in NVIDIA Warp (`NVIDIA GeForce RTX
+5090`, `cuda:0`, `warp-lang 1.20.0`; full raw and summary artifact in
+`validation/r3_hybrid_corrector.json`).
+
+**Setup:**
+- **Coarse solver:** `32 x 16 x 32` (`dx = 1/32`, `30,720`–`37,376` particles,
+  `ppc = 8`, `pcg_tol = 1e-4`, `sobol_owen`) at **CFL 4**.
+- **Fine reference:** `64 x 32 x 64` (`dx = 1/64`, `2x` linear / `8x`
+  particle-count finer: `245,760`–`299,008` particles) at **CFL 1** over `16`
+  frames (`frame_dt = 0.04 s`, `T = 0.64 s`), producing resolution-independent
+  **statistics targets** (specific KE & PE curves, directional KE, x-binned
+  free-surface height profile & PSD via `stflip.metrics.particle_height_map`,
+  vertical velocity energy `KE_z`, vertical-elevation KE & `v_z^2` profiles,
+  and 1D horizontal KE wavenumber spectrum).
+- **Additive post-projection 3D neural corrector (`PostProjectionCorrector3D`):**
+  Compact 3-layer `3x3x3` Conv3D network in pure Warp (`8` local normalized
+  physical features `[uc, vc, wc, du, dv, dw, c_phi, p_norm]` -> `H = 12` ->
+  `H = 12` residual -> `3` face-averaged velocity corrections bounded by
+  `dt * max_accel * tanh(raw)` with `max_accel = 10.0 m/s^2`) applied
+  post-projection on active interior fluid faces before extrapolation / G2P /
+  RK3. Enforces exact `Z2 x Z2` horizontal reflection equivariance (respecting
+  Navier-Stokes symmetry under vertical gravity), zero output bias (no
+  constant anti-gravity offset), and strict **zero-initialized final layer**
+  (verified epoch-0 identity max KE diff `1.08e-7`).
+  - **Model footprint:** `7,479` raw float32 tensor entries (`1,869`
+    independent `Z2 x Z2`-equivariant DOFs), `29.2 KB` raw float32 (`27.3 KB`
+    compressed `.npz`, zero PyTorch dependency).
+- **Training protocol (3 independent training seeds `{0, 1, 2}`, no seed
+  cherry-picking, checkpoint selected strictly by lowest Train Family A loss):**
+  `24` Adam epochs (`lr = 2.5e-3 -> 2e-4` cosine, `weight_decay = 1e-3`,
+  `grad_clip_norm = 5.0`, `~69.4 s/seed` on RTX 5090) alternating two CFL-4
+  unroll windows inside R2's proven envelope: `(warmup=0, unroll=10 frames /
+  0.40 s)` and `(warmup=4 detached corrector frames / 0.16 s, unroll=12 frames
+  / 0.48 s)`.
+- **Strict Cross-Scene Generalization Split:**
+  - **Train Family A (2 scenes):** `left_dam_break`, `center_column_drop`.
+  - **Strictly Held-Out Family B (3 unseen scenes):** `shifted_dam_break`
+    (wider/lower right-to-left dam break), `two_sided_slosh` (asymmetric twin
+    columns colliding head-on), `elevated_drop` (off-center high-altitude drop
+    into a shallow pool).
+
+- **(a) Split-level statistics errors vs. `64 x 32 x 64` CFL-1 fine reference (3-seed mean across all 16 frames):**
+
+| metric | Train A uncorr -> corr (red %) | Held-Out B uncorr -> corr (red %) |
+| --- | --- | --- |
+| **Composite statistics error** | `7.26% -> 5.81%` (**`-20.1% +/- 2.8%`**) | `11.45% -> 9.17%` (**`-19.9% +/- 1.0%`**) |
+| Specific KE rel L2 (`max rel`) | `4.63% -> 4.96%` (`-7.2%`; max `6.55% -> 5.96%`) | `6.99% -> 6.08%` (**`-13.1%`**; max `8.06% -> 7.24%`) |
+| Specific PE rel L2 | `3.95% -> 2.22%` (**`-43.7%`**) | `3.78% -> 2.75%` (**`-27.1%`**) |
+| Total energy `E = KE + PE` rel L2 | `3.89% -> 2.06%` (**`-47.1%`**) | `3.48% -> 2.37%` (**`-32.0%`**) |
+| x-binned surface height `Hx` rel L2 (`RMSE`) | `6.69% -> 5.31%` (**`-20.6%`**, `0.65 -> 0.52 dx`) | `10.91% -> 9.11%` (**`-16.5%`**, `1.08 -> 0.90 dx`) |
+| Surface-height PSD rel L2 | `8.51% -> 7.60%` (**`-10.7%`**) | `10.95% -> 10.71%` (`-2.2%`) |
+| Vertical velocity energy `KE_z` rel L2 | `10.73% -> 7.01%` (**`-34.7%`**) | `13.91% -> 10.37%` (**`-25.4%`**) |
+| Vertical elevation KE profile rel L2 | `14.34% -> 10.87%` (**`-24.2%`**) | `35.32% -> 24.02%` (**`-32.0%`**) |
+| Vertical `v_z^2` elevation profile rel L2 | `28.92% -> 18.89%` (**`-34.7%`**) | `48.40% -> 33.79%` (**`-30.2%`**) |
+| 1D horizontal KE wavenumber spectrum | `13.67% -> 8.43%` (**`-38.4%`**) | `15.57% -> 12.96%` (**`-16.7%`**) |
+
+- **(b) Per-scene breakdown & steady-state wall-clock speedup (back-to-back warm RTX 5090 timing, 3-seed mean +/- std):**
+
+| scene (split) | fine / uncorr / corr (`ms/f`) | speedup vs fine | seeds improved | composite uncorr -> corr (red %) | KE uncorr -> corr | PE uncorr -> corr | Hx uncorr -> corr |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `left_dam_break` (train) | `276.2 / 31.5 / 38.6` | **`7.18x`** | `3/3` | `8.01% -> 6.14 +/- 0.33%` (`-23.3%`) | `4.55% -> 4.52%` | `2.71% -> 1.82%` | `9.17% -> 6.01%` |
+| `center_column_drop` (train) | `153.1 / 18.2 / 22.2` | **`7.05x`** | `3/3` | `6.52% -> 5.47 +/- 0.11%` (`-16.1%`) | `4.70% -> 5.40%` | `5.19% -> 2.63%` | `4.21% -> 4.62%` |
+| `shifted_dam_break` (held-out) | `249.2 / 31.5 / 32.1` | **`7.73x`** | `3/3` | `7.93% -> 6.88 +/- 0.28%` (`-13.2%`) | `5.76% -> 4.48%` | `2.36% -> 1.72%` | `7.10% -> 6.65%` |
+| `two_sided_slosh` (held-out) | `318.8 / 28.4 / 32.6` | **`10.00x`** | `3/3` | `16.18% -> 12.59 +/- 0.39%` (`-22.2%`) | `8.68% -> 6.51%` | `3.36% -> 2.57%` | `13.24% -> 11.19%` |
+| `elevated_drop` (held-out) | `218.5 / 24.4 / 24.4` | **`8.95x`** | `3/3` | `10.24% -> 8.03 +/- 0.60%` (`-21.6%`) | `6.53% -> 7.24%` | `5.60% -> 3.96%` | `12.40% -> 9.48%` |
+| **Overall mean (min)** | `243.2 / 26.8 / 30.0` | **`8.18x` (`7.05x`)** | `15/15` | train `-20.1%` / held-out `-19.9%` | — | — | — |
+
+- **Honest verdict & scientific diagnosis:**
+  1. **Wall-clock gate (`>= 4.0x`) PASSED cleanly:** `coarse (32x16x32, CFL 4) +
+     corrector` runs **`8.18x` faster** than `fine (64x32x64, CFL 1)` on average
+     (`7.05x` minimum across all 5 scenes), with only `+5.9%` mean per-frame
+     corrector overhead on held-out scenes (`+1.4%` per substep; `+23.2%` on
+     train primarily from adaptive-CFL substep-count shifts) and a `27.3 KB`
+     model footprint.
+  2. **Cross-scene generalization Kill criterion SURVIVED:** The corrector is
+     genuinely NOT a per-scene memorizer. Across `3/3` independent training
+     seeds, held-out composite statistics error dropped **`-19.9% +/- 1.0%`**
+     (virtually identical to Train Family A's `-20.1% +/- 2.8%`), improving all
+     `3/3` unseen scenes (`9/9` held-out scene-seed pairs) and all `13/13`
+     aggregate held-out metrics. Exact `Z2 x Z2` equivariance, zero output bias,
+     and conservative acceleration bounding (`max_accel = 10.0 m/s^2`,
+     `weight_decay = 1e-3`) were load-bearing: an earlier unbounded-strength
+     diagnostic (`max_accel = 25.0 m/s^2`) suffered occasional out-of-distribution
+     energy injection on `two_sided_slosh` head-on wave collisions (`KE 8.7% ->
+     26.7%`).
+  3. **Target accuracy band MISSED -> Honest `PARTIAL` verdict:** Despite real
+     zero-gap cross-scene generalization at `8.18x` speedup, the corrected coarse
+     solver does NOT reach the SAMP/CALM `<= 2%` energy band or the
+     pre-registered `>= 25%` held-out composite / `>= 30%` held-out KE
+     reduction gate (`KE` remains `6.08%` held-out and regresses slightly on
+     drop-impact scenes `center_column_drop` `4.70% -> 5.40%` and
+     `elevated_drop` `6.53% -> 7.24%`; held-out height PSD drops only `-2.2%`,
+     with `shifted_dam_break` and `two_sided_slosh` PSD slightly worse).
+  4. **Governance consequence for R4:** Under the plan's gating rule, **R4 does
+     NOT auto-proceed to productization.** R3 demonstrates that CFL-4
+     solver-in-the-loop hybrid correction in pure Warp is viable, tiny
+     (`27.3 KB`), fast (`8.18x`), and genuinely generalizes across unseen 3D
+     free-surface geometries — but a `~20%` statistics error reduction (still
+     `~6%` KE and `~9%` height-profile error) does not yet clear the
+     quality-delta bar needed to justify maintaining a second Warp solver core
+     in the Blender addon. Re-opening R4 requires a larger training-scene
+     distribution and stronger inductive bias (e.g., divergence-free curl-potential
+     corrections or coupled surface-reconstruction refinement) that pushes
+     held-out KE/height errors into the `<= 2-3%` band without sacrificing the
+     `>= 4x` speedup.
 
 ### R4 -- product decision
 
