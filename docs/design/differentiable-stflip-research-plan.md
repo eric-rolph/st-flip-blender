@@ -404,6 +404,112 @@ neural corrector and multi-seed validation harness in
      held-out KE/height errors into the `<= 2-3%` band without sacrificing the
      `>= 4x` speedup.
 
+#### R3.5 result (2026-12-10): KILL TRIGGERED (2-STAGE PRE+POST OVERFITS DISSIPATIVE TRAIN BANK; OOD ENERGY INJECTION ON HEAD-ON COLLISIONS; R4 REMAINS HELD)
+
+Implemented and evaluated Phase R3.5 in `stflip/diff/r3_5_multiscale.py`
+(keeping `stflip/diff/r3_corrector.py` untouched so R3 stays bit-for-bit
+reproducible; full raw and summary artifact in
+`validation/r3_5_multiscale_corrector.json`, measured on `NVIDIA GeForce RTX
+5090`, `cuda:0`, `warp-lang 1.20.0`).
+
+**Upgrades tested vs. R3:**
+- **2-stage (pre-projection + post-projection) multi-scale `Z2 x Z2`-equivariant
+  corrector (`TwoStageMultiScaleCorrector3D`, pure Warp, zero PyTorch):**
+  - Stage 1 (`pre`): applied to P2G velocities before
+    `apply_gravity_and_build_ppe` -> `pressure_solve_ift` -> `apply_pressure`,
+    so injected subgrid momentum/curl is Helmholtz-projected onto the exact
+    divergence-free manifold and trained via exact IFT adjoints. Uses `13`
+    local physical features (`uc, vc, wc, c_phi, div(u), omega_x, omega_y,
+    omega_z, |omega|, |u|, grad(c_phi)` with guarded norms and exact `Z2 x Z2`
+    parities).
+  - Stage 2 (`post`): applied post-projection using `16` features (`uc, vc, wc,
+    du, dv, dw, c_phi, p_norm, omega, |omega|, |u|, grad(c_phi)`).
+  - Both stages use a 3-layer dilated `(1, 2, 1)` `3x3x3` Conv3D backbone
+    (`9x9x9` receptive field, zero output bias, strictly zero-initialized final
+    layers; verified epoch-0 identity max KE diff `<= 3.05e-7`).
+- **Richer 4-scene Train Family A+:** `left_dam_break`, `center_column_drop`,
+  `tall_pillar_collapse` (free-standing 3D pillar radial collapse), and
+  `corner_wave` (3D diagonal corner block over shallow pool).
+- **Strictly Held-Out Family B (100% identical to R3):** `shifted_dam_break`,
+  `two_sided_slosh`, `elevated_drop`, evaluated with R3's exact metrics and
+  pre-registered gate across `3` independent training seeds (`0, 1, 2`;
+  checkpoint selected strictly by lowest Train A+ loss, zero held-out peeking).
+- **Explicit KE + 32-bin surface-height PSD loss rebalancing** across two
+  3-seed configurations (both reported transparently without cherry-picking):
+  - **R3.5a (unconstrained `H = 12`):** `19,170` raw params (`4,791`
+    equivariant DOFs, `70.2 KB` compressed `.npz`), `max_accel_pre = 10.0`,
+    `max_accel_post = 6.0`, `wd = 1e-3`, `w_ke = 24, w_pe = 14, w_hx = 10,
+    w_hx_psd = 9`, `26` epochs (`~169.6 s/seed`).
+  - **R3.5b (R3-budget-matched `H = 8` + explicit `E = KE + PE` conservation):**
+    `11,054` raw params (`2,762` equivariant DOFs, `41.0 KB` compressed `.npz`),
+    `max_accel_pre = 6.0`, `max_accel_post = 4.0` (total `10.0 m/s^2` matching
+    R3), `wd = 3e-3`, `w_total_e = 20, w_ke = 12, w_pe = 6, w_hx = 8,
+    w_hx_psd = 6`, `24` epochs (`~147.5 s/seed`).
+
+- **(a) Direct R3 vs. R3.5 comparison on strictly identical Held-Out Family B (3-seed mean across all 16 frames, uncorrected baseline identical):**
+
+| metric | Uncorr B | **R3** (1-stage, 2 train, `27.3 KB`) | **R3.5a** (2-stage `H=12`, 4 train, `70.2 KB`) | **R3.5b** (2-stage `H=8` + E-cons, 4 train, `41.0 KB`) |
+| --- | --- | --- | --- | --- |
+| **Pre-registered verdict** | — | **PARTIAL** | **KILL** | **KILL** |
+| **Speedup vs fine mean (min)** | `9.11x` | **`8.18x` (`7.05x`)** | **`8.29x` (`6.68x`)** | **`8.40x` (`6.10x`)** |
+| **Train composite reduction** | — | `-20.1% +/- 2.8%` | **`-33.1%`** | **`-29.6% +/- 2.7%`** |
+| **Held-Out composite error (red %)** | `11.45%` | **`9.17%` (`-19.9% +/- 1.0%`)** | `11.47%` (`+0.2% +/- 4.7%` worse) | `10.48%` (`-8.5% +/- 4.1%`) |
+| **Held-Out scenes improved** | — | **`3/3`** (`9/9` seed-scenes) | `2/3` (`6/9`) | `2/3` (`6/9`) |
+| **Held-Out KE rel L2 (red %)** | `6.99%` | **`6.08%` (`-13.1%`)** | `10.86%` (`+55.4%` worse) | `8.52%` (`+21.9%` worse) |
+| **Held-Out PE rel L2 (red %)** | `3.78%` | `2.75%` (`-27.1%`) | `3.31%` (`-12.5%`) | **`2.54%` (`-32.6%`)** |
+| **Held-Out Total E rel L2** | `3.48%` | **`2.37%` (`-32.0%`)** | `4.14%` (`+19.0%` worse) | `3.17%` (`-8.9%`) |
+| **Held-Out Hx rel L2 (red %)** | `10.91%` | **`9.11%` (`-16.5%`)** | `10.17%` (`-6.8%`) | `9.56%` (`-12.4%`) |
+| **Held-Out Hx PSD rel L2 (red %)** | `10.95%` | `10.71%` (`-2.2%`) | **`8.13%` (`-25.8%`)** | **`8.48%` (`-22.6%`)** |
+
+- **(b) Per-scene Held-Out Family B breakdown (3-seed mean: composite / KE / Hx PSD):**
+
+| held-out scene | Uncorr (`comp / KE / PSD`) | **R3** (`comp / KE / PSD`) | **R3.5a** (`comp / KE / PSD`) | **R3.5b** (`comp / KE / PSD`) |
+| --- | --- | --- | --- | --- |
+| `shifted_dam_break` | `7.93% / 5.76% / 8.00%` | `6.88% / 4.48% / 9.44%` | **`6.30% / 3.84% / 5.58%`** (`-20.6% / -33.4% / -30.3%`) | `7.12% / 6.63% / 6.31%` (`-10.2% / +15.1% / -21.1%`) |
+| `elevated_drop` | `10.24% / 6.53% / 13.22%` | `8.03% / 7.24% / 9.46%` | `7.17% / 5.19% / 7.73%` (`-30.0% / -20.4% / -41.5%`) | **`7.01% / 4.02% / 9.25%`** (`-31.5% / -38.4% / -30.1%`) |
+| `two_sided_slosh` | `16.18% / 8.68% / 11.63%` | **`12.59% / 6.51% / 13.23%`** (`-22.2%`) | `20.94% / 23.57% / 11.08%` (`+29.4%` worse, `0/3`) | `17.30% / 14.91% / 9.88%` (`+7.0%` worse, `0/3`) |
+
+- **Honest verdict & root-cause diagnosis:**
+  1. **Wall-clock gate (`>= 4.0x`) PASSED easily:** Even with two full dilated
+     3D ConvNet stages (`pre` + `post`), R3.5 runs **`8.40x` faster** (`6.10x`
+     min, `+8.5%` held-out substep overhead; R3.5a `8.29x` / `6.68x` min) than
+     `64 x 32 x 64` CFL-1 reference in a `41–70 KB` `.npz` footprint.
+  2. **Real targeted wins on PSD and collapse/drop geometries:** Upgrading to
+     multi-scale `(1, 2, 1)` convolutions + 32-bin height PSD loss cut held-out
+     surface-height PSD error by **`-22.6%` to `-25.8%`** (an order-of-magnitude
+     gain over R3's `-2.2%`, improving all `3/3` held-out scenes) and pushed
+     `elevated_drop` (`-31.5%` composite, `-38.4%` KE, `-63.9%` PE) and
+     `shifted_dam_break` (R3.5a: `-20.6%` composite, `-33.4%` KE, `-30.3%` PSD)
+     dramatically beyond R3.
+  3. **Structural OOD failure on `two_sided_slosh` -> Honest `KILL` verdict:**
+     Despite strong training fit (`-29.6%` to `-33.1%` on Train A+, with train
+     KE reduced `-35.3%`), **both** R3.5a and R3.5b regressed on `0/3` seeds on
+     the head-on wave-collision scene `two_sided_slosh` (R3.5a KE `8.68% ->
+     23.57%`; R3.5b KE `8.68% -> 14.91%`), dragging held-out composite
+     reduction to `+0.2%` worse (R3.5a) and `-8.5%` (R3.5b) — well below both
+     R3's `-19.9%` and the `>= 25%` pass / `>= 10%` partial thresholds.
+     Frame-by-frame energy curves pinpoint the exact physical mechanism: all `4`
+     Train Family A+ scenes are *under-energetic* in coarse CFL-4 ST-FLIP
+     (`KE_coarse < KE_ref` due to single-front numerical diffusion), whereas
+     `two_sided_slosh` is *over-energetic* at its `t = 0.24–0.32 s` head-on
+     collision (`KE_coarse = 1.109 > KE_ref = 1.034`). Seeing extreme negative
+     `div(u)` and `|omega|` at the head-on impact, the pre-projection corrector
+     injects `+0.19 J/kg` (`+8.5%` net mechanical energy creation in a single
+     frame `t = 0.24 -> 0.28 s`), permanently inflating both KE and PE. Even
+     cutting capacity to `H = 8`, capping total acceleration at R3's `10.0
+     m/s^2`, tripling weight decay, and adding `w_total_e = 20` reduced but did
+     NOT eliminate this OOD energy injection.
+  4. **Governance consequence for R4:** **R4 productization REMAINS HELD / NOT
+     UNLOCKED.** R3 (`-19.9%` held-out composite with zero generalization gap
+     at `27.3 KB`) remains the strongest generalizing corrector tested so far,
+     and R3.5 proves that unconstrained pre-projection momentum forcing +
+     higher capacity overfits the sign of coarse-solver energy error rather
+     than unlocking the `<= 2–3%` accuracy band. Any future revisit must use
+     **strictly energy-non-creating inductive bias** (e.g., skew-symmetric /
+     curl-potential corrections `du = curl(psi)` or passive-dissipation-gated
+     subgrid stress) combined with a training bank explicitly spanning both
+     dissipative collapses and over-energetic wave collisions.
+
 ### R4 -- product decision
 
 Only reached if R2 AND R3 gate. Decide: ship a Warp-based "detail
