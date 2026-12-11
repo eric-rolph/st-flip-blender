@@ -510,12 +510,143 @@ reproducible; full raw and summary artifact in
      subgrid stress) combined with a training bank explicitly spanning both
      dissipative collapses and over-energetic wave collisions.
 
+#### R3.6 result (2026-12-10): KILL TRIGGERED (STRICTLY ENERGY-NON-CREATING GYROSCOPIC CORRECTOR STILL AMPLIFIES COLLISIONS VIA PRE-PPE->FLIP COUPLING AND STARVES DAM-BREAK RECOVERY; DECISIVE R4 KILL)
+
+Implemented and evaluated Phase R3.6 in `stflip/diff/r3_6_conservative.py`
+(keeping `stflip/diff/r3_corrector.py` and `stflip/diff/r3_5_multiscale.py`
+100% untouched so all prior artifacts remain bit-for-bit reproducible; full raw
+and summary artifact in `validation/r3_6_conservative_corrector.json`, measured
+on `NVIDIA GeForce RTX 5090`, `cuda:0`, `warp-lang 1.20.0`).
+
+**Upgrades tested vs. R3 / R3.5:**
+- **Strictly energy-non-creating 2-stage (`pre` + `post`) multi-scale
+  `Z2 x Z2`-equivariant corrector (`ConservativeGyroCorrector3D`, pure Warp,
+  zero PyTorch):**
+  - Each dilated `(1, 2, 1)` `3x3x3` Conv3D stage (`H = 8`, `9x9x9` receptive
+    field, `11,488` raw float32 params / `2,872` independent equivariant DOFs,
+    `41.5 KB` compressed `.npz`) predicts a **3-component axial rotation vector
+    `Omega(x)`** (exact `Z2 x Z2` pseudovector parities `(+,-), (-,+), (-,-)`,
+    output biases strictly masked to zero) and a **non-negative scalar damping
+    rate `gamma(x) >= 0`** (true scalar `(+,+)` via `_nonneg_tanh`, zero-init
+    threshold bias).
+  - Instantaneous cell acceleration `a_corr = Omega x u_c - gamma * u_c`
+    satisfies `u_c · a_corr = -gamma * |u_c|^2 <= 0` identically everywhere.
+  - Discrete-time finite-`dt` update uses the exact orthogonal **Cayley
+    rotation** (`r = 0.5 * dt * Omega`, `|u_rot|^2 == |u_c|^2` identically) +
+    implicit passive damping `1 / (1 + dt * gamma)`, mapped onto active
+    interior MAC faces via the exact adjoint `M P^T` of `u_c = P M u_face`,
+    guaranteeing `0.5 * ||u_face_new||^2 <= 0.5 * ||u_face||^2` on every
+    substep for arbitrary weights (empirically verified **`max_stage_rel_mac_dke
+    == 0.00e+00`** across every substep of every scene and every seed; verified
+    epoch-0 identity max KE diff `2.63e-7`).
+- **Balanced 4-scene Train Family A-bal** spanning BOTH dissipative collapses
+  and over-energetic collisions (all distinct from Held-Out Family B):
+  `left_dam_break` (under-energetic, mean `KE_c - KE_r = -0.039`),
+  `center_column_drop` (`-0.010`), `symmetric_pool_collision` (wet-bed
+  symmetric twin-wall collision, `-0.027`), and `cross_basin_slosh` (oblique 3D
+  corner collision, **over-energetic** up to `+0.115`, mean `+0.032`).
+- **Strictly Held-Out Family B (100% identical to R3 & R3.5):**
+  `shifted_dam_break`, `two_sided_slosh`, `elevated_drop`, evaluated across `3`
+  independent seeds (`0, 1, 2`, `24` epochs, `~146.6 s/seed`; checkpoint
+  selected strictly by lowest Train A-bal loss, zero held-out peeking).
+
+- **(a) Side-by-side R3 vs. R3.5 vs. R3.6 comparison on strictly identical Held-Out Family B (3-seed mean across all 16 frames):**
+
+| metric | Uncorr B | **R3** (1-stage post, 2 train, `27.3 KB`) | **R3.5a** (2-stage `H=12`, 4 train, `70.2 KB`) | **R3.5b** (2-stage `H=8` + E-cons, 4 train, `41.0 KB`) | **R3.6** (2-stage gyro+damp `H=8`, 4 bal train, `41.5 KB`) |
+| --- | --- | --- | --- | --- | --- |
+| **Pre-registered verdict** | — | **PARTIAL** | **KILL** | **KILL** | **KILL** |
+| **Speedup vs fine mean (min)** | `9.64x` | **`8.18x` (`7.05x`)** | `8.29x` (`6.68x`) | `8.40x` (`6.10x`) | **`8.26x` (`6.50x`)** |
+| **Train composite reduction** | — | `-20.1% +/- 2.8%` | **`-33.1%`** | `-29.6% +/- 2.7%` | `-11.3% +/- 1.9%` |
+| **Held-Out composite error (red %)** | `11.45%` | **`9.17%` (`-19.9% +/- 1.0%`)** | `11.47%` (`+0.2% +/- 4.7%` worse) | `10.48%` (`-8.5% +/- 4.1%`) | `13.74%` (`+20.0% +/- 3.6%` worse) |
+| **Held-Out scenes improved** | — | **`3/3`** (`9/9` seed-scenes) | `2/3` (`6/9`) | `2/3` (`6/9`) | `1/3` (`5/9`) |
+| **Held-Out KE rel L2 (red %)** | `6.99%` | **`6.08%` (`-13.1%`)** | `10.86%` (`+55.4%` worse) | `8.52%` (`+21.9%` worse) | `13.16%` (`+88.3%` worse) |
+| **Held-Out PE rel L2 (red %)** | `3.78%` | `2.75%` (`-27.1%`) | `3.31%` (`-12.5%`) | **`2.54%` (`-32.6%`)** | `4.77%` (`+26.5%` worse) |
+| **Held-Out Total E rel L2** | `3.48%` | **`2.37%` (`-32.0%`)** | `4.14%` (`+19.0%` worse) | `3.17%` (`-8.9%`) | `5.52%` (`+58.6%` worse) |
+| **Held-Out Hx rel L2 (red %)** | `10.91%` | **`9.11%` (`-16.5%`)** | `10.17%` (`-6.8%`) | `9.56%` (`-12.4%`) | `11.39%` (`+4.4%` worse) |
+| **Held-Out Hx PSD rel L2 (red %)** | `10.95%` | `10.71%` (`-2.2%`) | **`8.13%` (`-25.8%`)** | `8.48%` (`-22.6%`) | `12.32%` (`+12.5%` worse) |
+
+- **(b) Per-scene Held-Out Family B breakdown (3-seed mean: composite / KE / Hx PSD):**
+
+| held-out scene | Uncorr (`comp / KE / PSD`) | **R3** (`comp / KE / PSD`) | **R3.5b** (`comp / KE / PSD`) | **R3.6** (`comp / KE / PSD`) |
+| --- | --- | --- | --- | --- |
+| `shifted_dam_break` | `7.93% / 5.76% / 8.00%` | **`6.88% / 4.48% / 9.44%`** (`-13.2%`) | `7.12% / 6.63% / 6.31%` (`-10.2%`) | `7.98% / 5.89% / 8.13%` (`+0.6%` worse, `2/3`) |
+| `elevated_drop` | `10.24% / 6.53% / 13.22%` | `8.03% / 7.24% / 9.46%` (`-21.6%`) | **`7.01% / 4.02% / 9.25%`** (`-31.5%`) | `8.33% / 5.17% / 12.68%` (`-18.6% / -20.7% / -4.1%`, `3/3`) |
+| `two_sided_slosh` | `16.18% / 8.68% / 11.63%` | **`12.59% / 6.51% / 13.23%`** (`-22.2%`, `3/3`) | `17.30% / 14.91% / 9.88%` (`+7.0%` worse, `0/3`) | `24.91% / 28.42% / 16.17%` (`+54.0%` worse, `0/3`) |
+
+- **Honest verdict & decisive physical root-cause diagnosis:**
+  1. **Wall-clock gate (`>= 4.0x`) and exact MAC energy non-creation BOTH
+     verified:** R3.6 runs **`8.26x` faster** (`6.50x` min, `+11.2%` held-out
+     substep overhead, `41.5 KB` `.npz`) than `64 x 32 x 64` CFL-1 reference,
+     and **every single corrector stage across all 7 scenes x 3 seeds obeyed
+     `max_stage_rel_mac_dke == 0.00e+00`** (strictly zero grid kinetic energy
+     creation).
+  2. **Two fundamental physical mechanisms kill R3.6 cleanly:**
+     - **Mechanism 1 — Coupled `Pre-Stage -> PPE -> FLIP G2P` energy
+       amplification on `two_sided_slosh`:** Even though neither neural stage
+       ever created a single bit of MAC grid KE (`max_stage_rel_mac_dke ==
+       0.00e+00`), `two_sided_slosh` total mechanical energy STILL spiked by
+       **`+0.165 J/kg` at `t = 0.28 s` and `+0.191 J/kg` at `t = 0.32 s`**
+       (`E: 2.457 -> 2.813 J/kg`, exceeding initial `E_0 = 2.735 J/kg`; mean
+       max single-frame `dE = +0.199 J/kg` vs fine ref `-0.0015 J/kg` and
+       uncorrected coarse CFL-4 `+0.106 J/kg`). Substep-level tracing reveals
+       the exact FLIP mechanism: in a head-on wave collision, opposing particle
+       streams (`+v`, `-v`) average to small P2G velocity `u_old ~ 0` while
+       carrying large opposing particle speeds. Rotating velocity *pre-projection*
+       alters `div(u_pre)`, creating extra compressive divergence in the
+       pressure Poisson solve (`rhs`), which produces a larger upward pressure
+       impulse `w_proj - w_old`. Because pressure projection is energy-non-increasing
+       only on the *grid* velocity `u_pre` (NOT on the FLIP particle update
+       `v_p^{new} = alpha * (v_p^{old} + u_corr - u_old) + (1 - alpha) * u_corr`,
+       where `u_old` is the unrotated slab-averaged P2G velocity), the coupled
+       `Pre-Stage -> PPE -> FLIP G2P` loop amplifies BOTH particle KE and PE
+       simultaneously (`KE 8.68% -> 28.42%`, `PE 3.36% -> 10.10%`, `0/3` seeds).
+     - **Mechanism 2 — Hard energy non-creation starves dissipative dam-break
+       recovery:** Removing positive work from the corrector cut training
+       composite reduction from `-29.6%/-33.1%` (R3.5) and `-20.1%` (R3) down
+       to only **`-11.3%`** (`left_dam_break` regressed `8.01% -> 8.15%`, `1/3`
+       seeds; held-out `shifted_dam_break` fell to `7.93% -> 7.98%`, `+0.6%`
+       worse). Coarse CFL-4 ST-FLIP's dominant error on single-front collapses
+       is genuine numerical KE dissipation that pure gyroscopic rotation +
+       passive damping cannot restore.
+  3. **FINAL DECISIVE GOVERNANCE VERDICT FOR R4 — KILL / DO NOT PRODUCTIZE:**
+     Across three systematic, multi-seed, strictly held-out iterations
+     (R3 post-only additive -> R3.5 2-stage multi-scale pre+post -> R3.6
+     strictly energy-non-creating Cayley gyroscopic + passive damping +
+     balanced collision training), **no neural corrector cleared the
+     pre-registered R3 accuracy gate** (`>= 25%` held-out composite reduction
+     and `<= 3%` KE or `>= 30%` KE reduction on `3/3` unseen scenes):
+     - R3 (`-19.9%` held-out composite, `6.08%` KE, `27.3 KB`, `8.18x`) remains
+       the best-generalizing corrector tested, confirming that post-only
+       bounded corrections generalize cleanly without collision instability —
+       but its `~20%` statistics delta is far short of artist-visible `<= 2–3%`
+       fine-grid parity.
+     - Both pre-projection extensions (R3.5 and R3.6) expose an inherent
+       trade-off in CFL-4 FLIP: unconstrained pre-projection forcing overfits
+       energy-error sign and blows up OOD collisions, while strictly
+       energy-non-creating gyroscopic forcing STILL triggers `Pre-PPE -> FLIP`
+       collision amplification while sacrificing dam-break recovery.
+     - **Decision:** **R4 ("detail boost" Warp neural corrector) is CLOSED /
+       NOT PRODUCTIZED.** Maintaining a second NVIDIA Warp solver core in the
+       Blender addon is not justified by the measured accuracy delta. The
+       R1–R3.6 differentiable Warp core, tests, and validation artifacts remain
+       preserved in `stflip/diff/` as a complete, reproducible research record
+       (including R1's `7.3–15.7x` faster differentiable Warp core and R2's
+       measured CFL-4 `3.96x` inverse-control speedup).
+
 ### R4 -- product decision
 
-Only reached if R2 AND R3 gate. Decide: ship a Warp-based "detail
-boost" bake option vs keep as research. Explicit criteria: artist-visible
-quality delta on the demo reel scenes, bake-time budget, model
-distribution size, and the maintenance cost of a second solver core.
+Status (2026-12-10): **CLOSED — DO NOT SHIP.** Neither the original R2 CFL-16
+headline thesis (KILL) nor the re-scoped CFL-4 R3 / R3.5 / R3.6 hybrid neural
+corrector line (best: R3 PARTIAL at `-19.9%` held-out composite / `6.08%` KE;
+R3.5 and R3.6 KILL) cleared the productization gate. Keep the Warp
+differentiable core in `stflip/diff/` strictly as an optional research module
+rather than productizing a second solver core in the Blender addon.
+
+Original criteria (for the record): Only reached if R2 AND R3 gate. Decide:
+ship a Warp-based "detail boost" bake option vs keep as research. Explicit
+criteria: artist-visible quality delta on the demo reel scenes, bake-time
+budget, model distribution size, and the maintenance cost of a second solver
+core.
 
 ## Non-goals (fixed now)
 
