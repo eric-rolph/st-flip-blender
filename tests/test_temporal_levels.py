@@ -18,11 +18,11 @@ def _state_hash(solver) -> str:
 
 
 def _params(n=12, **overrides):
-    base = dict(
-        resolution=(n, n, n), dx=1.0 / n, gravity=(0.0, 0.0, -9.81),
-        frame_dt=1.0 / 24.0, cfl_target=8.0, particles_per_cell=2,
-        st_enabled=True, seed=9,
-    )
+    base = {
+        "resolution": (n, n, n), "dx": 1.0 / n, "gravity": (0.0, 0.0, -9.81),
+        "frame_dt": 1.0 / 24.0, "cfl_target": 8.0, "particles_per_cell": 2,
+        "st_enabled": True, "seed": 9,
+    }
     base.update(overrides)
     return Params(**base)
 

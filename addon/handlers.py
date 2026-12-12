@@ -14,7 +14,6 @@ from bpy.app.handlers import persistent
 from ..stflip import cache
 from . import mesher
 
-
 _ATEXIT_REGISTERED = False
 _DEFAULT_CACHE_DIR = "//stflip_cache"
 _READ_METADATA = object()
@@ -54,7 +53,7 @@ def _read_settings_cache_id(settings) -> str:
 def _write_settings_cache_id(scene, value: str) -> None:
     settings = scene.stflip
     try:
-        setattr(settings, "cache_id", value)
+        settings.cache_id = value
         if _read_settings_cache_id(settings) == value:
             return
     except (AttributeError, RuntimeError, TypeError):
@@ -261,7 +260,7 @@ def _apply_whitewater_frame(scene, cache_dir: str, frame: int) -> None:
             key = "vector" if dtype == "FLOAT_VECTOR" else "value"
             attr.data.foreach_set(key, np.ascontiguousarray(values).ravel())
         me.update()
-    except Exception:
+    except Exception:  # noqa: S110
         pass
 
 

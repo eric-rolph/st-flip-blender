@@ -11,11 +11,11 @@ import pytest
 
 wp = pytest.importorskip("warp")
 
-from stflip.diff import (  # noqa: E402
+from stflip.diff import (
     WarpConfig,
     resolve_device,
 )
-from stflip.diff.r3_corrector import (  # noqa: E402
+from stflip.diff.r3_corrector import (
     PostProjectionCorrector3D,
     build_r3_scene_suite,
     compute_frame_statistics,

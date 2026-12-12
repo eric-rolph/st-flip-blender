@@ -80,13 +80,13 @@ class ControllerState:
     vmax_history: list = field(default_factory=list)
 
     @classmethod
-    def fresh(cls) -> "ControllerState":
+    def fresh(cls) -> ControllerState:
         """Start of a new bake: trust the user's Target CFL."""
 
         return cls(r=1.0)
 
     @classmethod
-    def restored(cls, r_floor: float) -> "ControllerState":
+    def restored(cls, r_floor: float) -> ControllerState:
         """After checkpoint restore: signal history was lost, start low."""
 
         return cls(r=max(min(r_floor, 1.0), 0.0))

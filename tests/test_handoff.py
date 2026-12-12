@@ -1,22 +1,21 @@
 from __future__ import annotations
 
-from copy import deepcopy
 import hashlib
 import importlib.util
 import io
 import json
-from pathlib import Path
 import sys
-from types import SimpleNamespace
 import types
 import zipfile
+from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from stflip import cache, handoff
 from stflip.metrics import FRAME_FIELD_ORDER, measure_frame
-
 
 ROOT = Path(__file__).parents[1]
 

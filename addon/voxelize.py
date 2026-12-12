@@ -11,19 +11,18 @@ import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
-
 _FAR_SDF = np.float32(1e9)
 
 
 def domain_grid(domain_obj, resolution: int):
     """Grid dims/dx/origin from the domain object's world bounding box."""
     corners = [domain_obj.matrix_world @ Vector(c) for c in domain_obj.bound_box]
-    mins = Vector((min(c[i] for c in corners) for i in range(3)))
-    maxs = Vector((max(c[i] for c in corners) for i in range(3)))
+    mins = Vector(min(c[i] for c in corners) for i in range(3))
+    maxs = Vector(max(c[i] for c in corners) for i in range(3))
     extent = maxs - mins
     longest = max(extent)
     dx = longest / resolution
-    dims = tuple(max(4, int(round(extent[i] / dx))) for i in range(3))
+    dims = tuple(max(4, round(extent[i] / dx)) for i in range(3))
     return dims, float(dx), np.array(mins, dtype=np.float64)
 
 
@@ -100,8 +99,7 @@ def _sample_sdf(sdf, bounds, bvh, orientation, origin, dx, offset, pad=4):
                     continue
                 value = _signed_distance(
                     wp, loc, normal, distance, orientation)
-                if value < sdf[i, j, k]:
-                    sdf[i, j, k] = value
+                sdf[i, j, k] = min(sdf[i, j, k], value)
 
 
 def _solid_sdfs_from_objects(objects, depsgraph, origin, dx, grids):

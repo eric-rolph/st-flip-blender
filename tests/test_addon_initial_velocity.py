@@ -13,7 +13,6 @@ import pytest
 from stflip import cache as core_cache
 from stflip import surface as core_surface
 
-
 ROOT = Path(__file__).parents[1]
 
 

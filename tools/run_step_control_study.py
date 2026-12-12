@@ -36,9 +36,9 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from stflip import step_control  # noqa: E402
-from stflip.backend import get_backend  # noqa: E402
-from stflip.solver import Params, STFLIPSolver  # noqa: E402
+from stflip import step_control
+from stflip.backend import get_backend
+from stflip.solver import Params, STFLIPSolver
 
 SIGNALS = (
     "clamp_bind_fraction",
@@ -49,11 +49,11 @@ SIGNALS = (
 
 
 def _params(n, **overrides):
-    base = dict(
-        resolution=(n, n, n), dx=1.0 / n, gravity=(0.0, 0.0, -9.81),
-        frame_dt=1.0 / 24.0, cfl_target=16.0, particles_per_cell=2,
-        st_enabled=True, seed=0,
-    )
+    base = {
+        "resolution": (n, n, n), "dx": 1.0 / n, "gravity": (0.0, 0.0, -9.81),
+        "frame_dt": 1.0 / 24.0, "cfl_target": 16.0, "particles_per_cell": 2,
+        "st_enabled": True, "seed": 0,
+    }
     base.update(overrides)
     return Params(**base)
 

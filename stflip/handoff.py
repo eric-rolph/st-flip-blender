@@ -7,22 +7,21 @@ cache arrays, hashed, and described by a strict versioned manifest.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
 import hashlib
 import io
 import json
 import math
-from numbers import Integral, Real
 import os
 import re
 import tempfile
 import zipfile
+from collections.abc import Mapping, Sequence
+from numbers import Integral, Real
 
 import numpy as np
 
 from . import cache
 from .metrics import FRAME_FIELD_ORDER, METRICS_SCHEMA, SCHEMA_VERSION
-
 
 HANDOFF_SCHEMA = "stflip.downstream-playback-handoff"
 HANDOFF_VERSION = 1
@@ -544,9 +543,9 @@ __all__ = [
     "HANDOFF_SCHEMA",
     "HANDOFF_VERSION",
     "HASH_ALGORITHM",
-    "HandoffError",
     "MANIFEST_NAME",
     "METRICS_ARCHIVE_NAME",
+    "HandoffError",
     "export_handoff",
     "validate_manifest",
 ]

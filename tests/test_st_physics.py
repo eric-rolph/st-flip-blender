@@ -30,12 +30,12 @@ def _sphere_mask(n, radius, stretch_z=1.0, squeeze_xy=1.0,
 
 
 def _params(n, sigma, scale, implicit, **overrides):
-    base = dict(
-        resolution=(n, n, n), dx=1.0 / n, gravity=(0.0, 0.0, 0.0),
-        frame_dt=1.0 / 24.0, cfl_target=8.0, particles_per_cell=4,
-        st_enabled=True, seed=1, surface_tension=sigma,
-        st_clamp_scale=scale, st_implicit=implicit,
-    )
+    base = {
+        "resolution": (n, n, n), "dx": 1.0 / n, "gravity": (0.0, 0.0, 0.0),
+        "frame_dt": 1.0 / 24.0, "cfl_target": 8.0, "particles_per_cell": 4,
+        "st_enabled": True, "seed": 1, "surface_tension": sigma,
+        "st_clamp_scale": scale, "st_implicit": implicit,
+    }
     base.update(overrides)
     return Params(**base)
 

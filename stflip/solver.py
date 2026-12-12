@@ -1469,7 +1469,7 @@ class STFLIPSolver:
                 phase + (1.0 - phase) * gas_mass_weight)
 
         grids = {}
-        for g, off in _OFFSETS.items():
+        for g in _OFFSETS:
             sh = shapes[g]
             volume = xp.zeros(sh, dtype=xp.float32).ravel()
             liquid_volume = (
@@ -2214,7 +2214,7 @@ class STFLIPSolver:
         su = xp.maximum(xp.abs(u[:-1, :, :]), xp.abs(u[1:, :, :]))
         sv = xp.maximum(xp.abs(v[:, :-1, :]), xp.abs(v[:, 1:, :]))
         sw = xp.maximum(xp.abs(w[:, :, :-1]), xp.abs(w[:, :, 1:]))
-        radius = int(math.ceil(self.p.cfl_local)) + 1
+        radius = math.ceil(self.p.cfl_local) + 1
 
         def dilate(field):
             for _ in range(radius):
@@ -2277,7 +2277,7 @@ class STFLIPSolver:
             moving, self.p.dx / xp.abs(safe_delta), 0.0
         ).astype(xp.float32)
         hi = xp.asarray(self.shape, dtype=xp.int32) - 1
-        max_crossings = int(math.ceil(math.sqrt(3.0) * self.p.cfl_local)) + 3
+        max_crossings = math.ceil(math.sqrt(3.0) * self.p.cfl_local) + 3
         for _ in range(max_crossings):
             t_next = xp.min(t_max, axis=1)
             active = (~hit) & (t_next <= 1.0 + 1e-6)
@@ -2542,7 +2542,7 @@ class STFLIPSolver:
     def _band(self) -> int:
         """Halo, in cells, the fluid may reach in one step: the same velocity-
         extrapolation band advection is guaranteed to stay inside."""
-        return int(math.ceil(2.0 * self.p.cfl_target)) + 2
+        return math.ceil(2.0 * self.p.cfl_target) + 2
 
     def _sparse_engaged(self) -> bool:
         # The window crops the solid/collision fields; the cut-cell node-SDF
@@ -2900,7 +2900,7 @@ class STFLIPSolver:
             active,
         )
 
-        layers = int(math.ceil(2.0 * p.cfl_target)) + 2
+        layers = math.ceil(2.0 * p.cfl_target) + 2
         self._extrapolate_valid_faces(
             grids, old,
             (open_u, open_v, open_w),
@@ -3134,7 +3134,7 @@ class STFLIPSolver:
 
         # (5) Half-band extrapolation with the SAME valid masks for the
         # transport field, the reflected field, and the FLIP baseline.
-        half_layers = int(math.ceil(p.cfl_target)) + 2
+        half_layers = math.ceil(p.cfl_target) + 2
         for gname, face_open, sfv in (
             ("u", open_u, us_sol), ("v", open_v, vs_sol),
             ("w", open_w, ws_sol),

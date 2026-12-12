@@ -14,7 +14,6 @@ import pytest
 from stflip import cache as core_cache
 from stflip.solver import Params as SolverParams
 
-
 ROOT = Path(__file__).parents[1]
 
 
@@ -709,7 +708,7 @@ def test_bad_paper_cache_clears_only_plain_surface_during_playback(
 
     def read_surface(path, frame, requested_fingerprint, **_kwargs):
         if failure == "missing":
-            return None
+            return
         if failure == "invalid_fingerprint":
             raise handlers.cache.CheckpointError(
                 "checkpoint fingerprint is invalid")

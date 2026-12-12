@@ -163,7 +163,7 @@ def test_small_grid_falls_back_to_jacobi_identically():
     ],
 )
 def test_hierarchy_depth(shape, expected_levels):
-    rhs, kx, ky, kz, liquid = _problem(shape, seed=5, variable=False)
+    _rhs, kx, ky, kz, liquid = _problem(shape, seed=5, variable=False)
     solvable = liquid & (pressure.diagonal(np, kx, ky, kz, liquid) > 0.0)
     levels = multigrid.build_hierarchy(np, kx, ky, kz, solvable)
     assert len(levels) == expected_levels

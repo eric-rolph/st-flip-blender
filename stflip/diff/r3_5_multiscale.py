@@ -399,7 +399,7 @@ class _EquivariantMultiScaleStage:
         device: str,
     ):
         self.prefix = str(prefix)
-        self.c_in = int(len(px_in))
+        self.c_in = len(px_in)
         self.hidden_channels = int(hidden_channels)
         self.dilation_mid = int(dilation_mid)
         self.max_accel = float(max_accel)

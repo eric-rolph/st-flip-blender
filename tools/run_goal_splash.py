@@ -18,23 +18,23 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import time
 from pathlib import Path
 
 import numpy as np
 
-import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from stflip.backend import get_backend  # noqa: E402
-from stflip.control import (  # noqa: E402
+from stflip.backend import get_backend
+from stflip.control import (
     ForceGene,
     Objective,
     genome_dim,
     optimize_forces,
     rollout_score,
 )
-from stflip.solver import Params, STFLIPSolver  # noqa: E402
+from stflip.solver import Params, STFLIPSolver
 
 FRAME = 36
 TARGET_BOX = ((0.70, 0.25, 0.30), (1.00, 0.75, 0.70))   # elevated basin

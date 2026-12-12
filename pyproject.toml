@@ -18,3 +18,27 @@ markers = [
     "slow: multi-frame physics validation (seconds each; still run in CI)",
 ]
 addopts = "-m 'not gpu'"
+
+[tool.ruff.lint]
+ignore = [
+    # Public validation APIs and tests explicitly raise/assert ValueError
+    # (and AssertionError in smoke checks) on invalid argument types.
+    "TRY004",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Repo root has __init__.py for Blender extension packaging inside the
+# hyphenated `st-flip-blender` repository directory.
+"**/__init__.py" = ["N999"]
+# Blender Operator/Panel classes require mutable set `bl_options = {...}`,
+# and UI/modal operators use intentional broad exception boundaries.
+"addon/*.py" = ["RUF012", "BLE001"]
+# CuPy/CUDA probes, control boundary fallbacks, CLI smoke runners, and tests
+# intentionally catch broad exceptions at diagnostic/integration boundaries.
+"stflip/backend.py" = ["BLE001"]
+"stflip/control.py" = ["BLE001"]
+"tests/test_multigrid.py" = ["BLE001"]
+"tools/*.py" = ["BLE001"]
+# Keep explicit if/elif neighbor bounds checks inside NVIDIA Warp @wp.kernel.
+"stflip/diff/r3_5_multiscale.py" = ["SIM114"]
+"stflip/diff/r3_corrector.py" = ["SIM114"]

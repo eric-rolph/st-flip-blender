@@ -20,11 +20,10 @@ import json
 import sys
 import tomllib
 import traceback
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Callable, Sequence
 
 import numpy as np
-
 
 EXTENSION_MODULE = "bl_ext.user_default.st_flip"
 OPENVDB_MODULES = ("openvdb", "pyopenvdb")
@@ -150,7 +149,7 @@ def run(*, require_openvdb: bool = False) -> dict:
     if tuple(bpy.app.version) < (4, 2, 0):
         raise RuntimeError(f"Blender 4.2+ required, found {bpy.app.version_string}")
 
-    extension, module_path, manifest = _installed_extension()
+    _extension, module_path, manifest = _installed_extension()
     if not hasattr(bpy.types.Scene, "stflip"):
         raise AssertionError(
             "installed extension is importable but not enabled/registered"

@@ -599,7 +599,7 @@ def test_runtime_paper_failure_does_not_abort_particle_frame_commit(
             np.zeros((1, 3), dtype=np.float32),
             {},
         ),
-        checkpoint_state=lambda: {},
+        checkpoint_state=dict,
     )
     settings = types.SimpleNamespace(
         bake_state="RUNNING", bake_status="", bake_error="", bake_progress=0.0)
@@ -796,7 +796,10 @@ def test_surface_visibility_never_reenables_gn_for_plain_paper_mesh(
     class Surface(dict):
         hide_render = True
         hide_viewport = True
-        modifiers = {"STFLIP Surface": modifier}
+
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.modifiers = {"STFLIP Surface": modifier}
 
         def hide_set(self, hidden):
             self.hidden = hidden

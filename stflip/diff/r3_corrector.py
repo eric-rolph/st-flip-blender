@@ -45,7 +45,7 @@ import numpy as np
 import warp as wp
 
 from ..metrics import particle_height_map
-from ..solver import FrameStats, Params, STFLIPSolver
+from ..solver import Params, STFLIPSolver
 from .warp_core import (
     ParticleState,
     StepInfo,
@@ -738,9 +738,9 @@ class SceneSpec:
         seeder = STFLIPSolver(params, "cpu")
         mask = np.zeros((nx, ny, nz), dtype=bool)
         for x0, x1, y0, y1, z0, z1 in self.boxes:
-            ix0, ix1 = int(round(x0 * nx)), int(round(x1 * nx))
-            iy0, iy1 = int(round(y0 * ny)), int(round(y1 * ny))
-            iz0, iz1 = int(round(z0 * nz)), int(round(z1 * nz))
+            ix0, ix1 = round(x0 * nx), round(x1 * nx)
+            iy0, iy1 = round(y0 * ny), round(y1 * ny)
+            iz0, iz1 = round(z0 * nz), round(z1 * nz)
             mask[ix0:ix1, iy0:iy1, iz0:iz1] = True
         seeder.add_liquid_mask(mask)
         pos = np.ascontiguousarray(seeder.be.to_numpy(seeder.pos), dtype=np.float32)

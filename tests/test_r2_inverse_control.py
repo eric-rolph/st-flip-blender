@@ -6,13 +6,15 @@ Runs on CUDA when Warp detects a GPU and falls back cleanly to Warp CPU.
 
 from __future__ import annotations
 
+import itertools
+
 import numpy as np
 import pytest
 
 wp = pytest.importorskip("warp")
 
-from stflip.diff import resolve_device  # noqa: E402
-from stflip.diff.validation_r2 import (  # noqa: E402
+from stflip.diff import resolve_device
+from stflip.diff.validation_r2 import (
     build_basin_splash_problem,
     rollout_and_grad,
     rollout_forward_loss,
@@ -110,7 +112,7 @@ def test_r2_inverse_control_objective_decreases_monotonically():
     assert run["all_finite"] is True
     losses = [h["loss"] for h in run["history"]]
     assert len(losses) == 5
-    for prev, nxt in zip(losses, losses[1:]):
+    for prev, nxt in itertools.pairwise(losses):
         assert nxt < prev, f"Expected monotonic loss decrease, got {losses}"
     assert run["loss_final"] < 0.85 * run["loss_initial"]
     assert run["cfl1_transfer"] is not None

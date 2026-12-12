@@ -11,13 +11,16 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
       - name: Run tests (CPU backend)
         run: uv run --python 3.12 --with pytest --with numpy pytest tests -v
       - name: Lint packaged Python
-        run: uvx ruff check --isolated stflip addon tests tools
+        run: uvx ruff==0.17.7 check stflip addon tests tools
       - name: Build Blender extension
         run: python tools/build_extension.py
       - name: Upload installable extension
@@ -38,6 +41,8 @@ jobs:
       BLENDER_URL: https://ftp.nluug.nl/pub/graphics/blender/release/Blender4.2/blender-4.2.0-linux-x64.tar.xz
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Cache pinned Blender runtime
         id: blender-cache
         uses: actions/cache@v5

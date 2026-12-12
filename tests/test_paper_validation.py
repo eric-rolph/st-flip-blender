@@ -14,14 +14,14 @@ from stflip.paper_validation import (
 
 
 def _quick(**changes):
-    values = dict(
-        longest_resolution=12,
-        frames=1,
-        particles_per_cell=1,
-        gas_particles_per_cell=1,
-        cfl_target=4.0,
-        seed=3,
-    )
+    values = {
+        "longest_resolution": 12,
+        "frames": 1,
+        "particles_per_cell": 1,
+        "gas_particles_per_cell": 1,
+        "cfl_target": 4.0,
+        "seed": 3,
+    }
     values.update(changes)
     return PaperRunConfig(**values)
 

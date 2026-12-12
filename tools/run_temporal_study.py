@@ -32,7 +32,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from stflip import kernels, temporal_fit  # noqa: E402
+from stflip import kernels, temporal_fit
 
 S_VALUES = (0.0, 0.5, 1.0, 2.0, 4.0, 8.0)
 N_VALUES = (8, 16, 32, 64)

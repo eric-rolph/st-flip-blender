@@ -16,21 +16,19 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 import sys
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from stflip.validation import (  # noqa: E402
+from stflip.validation import (
     ValidationConfig,
     run_matched_validation,
     run_multi_seed_validation,
     write_validation_artifact,
 )
-
 
 SCALES = {
     "quick": {"resolution": 16, "frames": 4, "particles_per_cell": 2},

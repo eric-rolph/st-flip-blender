@@ -40,9 +40,9 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from stflip.backend import get_backend  # noqa: E402
-from stflip.metrics import particle_height_map  # noqa: E402
-from stflip.solver import Params, STFLIPSolver  # noqa: E402
+from stflip.backend import get_backend
+from stflip.metrics import particle_height_map
+from stflip.solver import Params, STFLIPSolver
 
 SEEDS = tuple(range(8))
 CFLS = (8.0, 16.0)
@@ -57,11 +57,11 @@ LOW_BAND_FRACTION = 1.0 / 8.0  # of Nyquist
 
 def _base_params(cfl, seed, **overrides):
     n = RESOLUTION
-    base = dict(
-        resolution=(n, n, n), dx=1.0 / n, gravity=(0.0, 0.0, -9.81),
-        frame_dt=1.0 / 24.0, cfl_target=cfl, particles_per_cell=4,
-        st_enabled=True, seed=seed,
-    )
+    base = {
+        "resolution": (n, n, n), "dx": 1.0 / n, "gravity": (0.0, 0.0, -9.81),
+        "frame_dt": 1.0 / 24.0, "cfl_target": cfl, "particles_per_cell": 4,
+        "st_enabled": True, "seed": seed,
+    }
     base.update(overrides)
     return Params(**base)
 
@@ -169,7 +169,7 @@ def _low_band_power(series):
     arr = arr - arr.mean(axis=0, keepdims=True)
     spectrum = np.abs(np.fft.rfft(arr, axis=0)) ** 2
     n_bins = spectrum.shape[0]
-    low = max(1, int(round(n_bins * LOW_BAND_FRACTION)))
+    low = max(1, round(n_bins * LOW_BAND_FRACTION))
     low_power = float(spectrum[1 : 1 + low].mean())
     # Spectral-spike check: largest isolated SIGNIFICANT peak vs its
     # local floor.  Bins below a quarter of the band mean are noise floor;

@@ -24,11 +24,11 @@ def _sphere_mask(n, centre, radius):
 
 
 def _params(n=16, **overrides):
-    base = dict(
-        resolution=(n, n, n), dx=1.0 / n, gravity=(0.0, 0.0, 0.0),
-        frame_dt=1.0 / 24.0, cfl_target=8.0, particles_per_cell=2,
-        st_enabled=True, seed=12,
-    )
+    base = {
+        "resolution": (n, n, n), "dx": 1.0 / n, "gravity": (0.0, 0.0, 0.0),
+        "frame_dt": 1.0 / 24.0, "cfl_target": 8.0, "particles_per_cell": 2,
+        "st_enabled": True, "seed": 12,
+    }
     base.update(overrides)
     return Params(**base)
 

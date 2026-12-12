@@ -11,22 +11,22 @@ import pytest
 
 wp = pytest.importorskip("warp")
 
-from stflip.diff import (  # noqa: E402
+from stflip.diff import (
     WarpConfig,
     resolve_device,
 )
-from stflip.diff.r3_5_multiscale import (  # noqa: E402
+from stflip.diff.r3_5_multiscale import (
     build_r35_scene_suite,
     compute_r35_norm_scales,
 )
-from stflip.diff.r3_corrector import build_r3_scene_suite  # noqa: E402
-from stflip.diff.r3_6_conservative import (  # noqa: E402
+from stflip.diff.r3_6_conservative import (
     ConservativeGyroCorrector3D,
     build_r36_scene_suite,
     rollout_scene_r36,
     train_r36_corrector,
     unroll_window_and_grad_r36,
 )
+from stflip.diff.r3_corrector import build_r3_scene_suite
 
 
 def _test_device() -> str:

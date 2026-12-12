@@ -152,7 +152,7 @@ def build_basin_splash_problem(
     nx, ny, nz = (int(resolution[0]), int(resolution[1]), int(resolution[2]))
     dx = 1.0 / float(nx)
     ly = ny * dx
-    pool_cells_z = max(2, int(round(pool_fraction_z * nz)))
+    pool_cells_z = max(2, round(pool_fraction_z * nz))
 
     p = Params(
         resolution=(nx, ny, nz),
@@ -742,9 +742,9 @@ def run_gradient_snr_study(
     per_cfl: dict[str, Any] = {}
 
     for cfl in cfl_values:
-        key = f"cfl_{int(round(cfl))}"
+        key = f"cfl_{round(cfl)}"
         # 1. Fixed matched schedule (exact 16/cfl ratio)
-        n_fixed = max(1, int(round(fixed_n16_steps * (16.0 / float(cfl)))))
+        n_fixed = max(1, round(fixed_n16_steps * (16.0 / float(cfl))))
         dt_fixed = h / float(n_fixed)
         sched_fixed = [dt_fixed] * n_fixed
 
@@ -873,7 +873,7 @@ def run_horizon_scaling_study(
     for h, n16 in horizons_and_n16:
         entry: dict[str, Any] = {"horizon": float(h), "n16_steps": int(n16), "per_cfl": {}}
         for cfl in cfl_values:
-            n_steps = max(1, int(round(n16 * (16.0 / float(cfl)))))
+            n_steps = max(1, round(n16 * (16.0 / float(cfl))))
             dt = float(h) / float(n_steps)
             sched = [dt] * n_steps
             grads: list[np.ndarray] = []
@@ -905,7 +905,7 @@ def run_horizon_scaling_study(
                     "mean_wall_ms": 1000.0 * float(np.mean(times)),
                 }
             )
-            entry["per_cfl"][f"cfl_{int(round(cfl))}"] = stats
+            entry["per_cfl"][f"cfl_{round(cfl)}"] = stats
         rows.append(entry)
     return {"seeds": list(seeds), "horizons": rows}
 
@@ -986,8 +986,8 @@ def run_topology_and_smoothness_study(
     per_cfl: dict[str, Any] = {}
 
     for cfl in cfl_values:
-        key = f"cfl_{int(round(cfl))}"
-        n_steps = max(1, int(round(fixed_n16_steps * (16.0 / float(cfl)))))
+        key = f"cfl_{round(cfl)}"
+        n_steps = max(1, round(fixed_n16_steps * (16.0 / float(cfl))))
         dt = h / float(n_steps)
         sched = [dt] * n_steps
 
@@ -1201,7 +1201,7 @@ def run_all_r2_validation(
     control_runs: dict[str, list[dict[str, Any]]] = {}
     control_summary: dict[str, dict[str, Any]] = {}
     for cfl in cfl_values:
-        key = f"cfl_{int(round(cfl))}"
+        key = f"cfl_{round(cfl)}"
         runs_for_cfl: list[dict[str, Any]] = []
         for sd in opt_seeds:
             runs_for_cfl.append(

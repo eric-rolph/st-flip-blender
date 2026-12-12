@@ -98,7 +98,7 @@ class WarpConfig:
 
     @property
     def extrap_layers(self) -> int:
-        return int(math.ceil(2.0 * self.cfl_target)) + 2
+        return math.ceil(2.0 * self.cfl_target) + 2
 
     @classmethod
     def from_params(cls, params: Params, **overrides) -> WarpConfig:
@@ -1066,7 +1066,7 @@ def _compute_nsub_kernel(
 ):
     p = wp.tid()
     n = wp.int32(wp.ceil(scale * wp.abs(dt_act[p])))
-    if n < 1:
+    if n < 1:  # noqa: PLR1730
         n = 1
     nsub_out[p] = n
     wp.atomic_max(max_nsub_out, 0, n)
