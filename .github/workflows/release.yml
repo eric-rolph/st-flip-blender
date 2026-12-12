@@ -5,20 +5,29 @@ on:
     tags:
       - "v*"
 
-permissions:
-  contents: write
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
       - name: Verify version tag
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
         run: |
-          python - <<'PY'
+          set -euo pipefail
+          uv run --no-project --python 3.12 python - <<'PY'
           import os
           import tomllib
           from pathlib import Path
@@ -36,14 +45,67 @@ jobs:
       - name: Run release tests
         run: uv run --python 3.12 --with pytest --with numpy pytest tests -q
       - name: Build deterministic extension archive
-        run: python tools/build_extension.py
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          archive="$(uv run --no-project --python 3.12 python tools/build_extension.py)"
+          if [[ ! -f "$archive" ]]; then
+            echo "Expected built archive at '$archive'" >&2
+            exit 1
+          fi
+          printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
       - name: Write SHA-256 checksum
-        run: cd dist && sha256sum st_flip-*.zip > SHA256SUMS.txt
-      - name: Create GitHub release
+        shell: bash
+        env:
+          ARCHIVE: ${{ steps.build.outputs.archive }}
+        run: |
+          set -euo pipefail
+          if [[ ! -f "$ARCHIVE" ]]; then
+            echo "Expected archive at '$ARCHIVE'" >&2
+            exit 1
+          fi
+          archive_dir="$(dirname -- "$ARCHIVE")"
+          archive_name="$(basename -- "$ARCHIVE")"
+          (
+            cd -- "$archive_dir"
+            sha256sum -- "$archive_name" > SHA256SUMS.txt
+          )
+      - name: Create or update GitHub release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >-
-          gh release create "$GITHUB_REF_NAME"
-          dist/st_flip-*.zip dist/SHA256SUMS.txt
-          --verify-tag --generate-notes
-          --title "ST-FLIP Fluid $GITHUB_REF_NAME"
+          ARCHIVE: ${{ steps.build.outputs.archive }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${RELEASE_TAG:-}" || "${GITHUB_REF_TYPE:-}" != "tag" ]]; then
+            echo "Refusing to publish release without a tag ref (RELEASE_TAG='${RELEASE_TAG:-}', GITHUB_REF_TYPE='${GITHUB_REF_TYPE:-}')" >&2
+            exit 1
+          fi
+          if [[ ! -f "$ARCHIVE" ]]; then
+            echo "Missing archive '$ARCHIVE'" >&2
+            exit 1
+          fi
+          checksum_file="$(dirname -- "$ARCHIVE")/SHA256SUMS.txt"
+          if [[ ! -f "$checksum_file" ]]; then
+            echo "Missing checksum file '$checksum_file'" >&2
+            exit 1
+          fi
+          assets=("$ARCHIVE" "$checksum_file")
+          set +e
+          view_err="$(gh release view "$RELEASE_TAG" --json tagName 2>&1 >/dev/null)"
+          view_rc=$?
+          set -e
+          if (( view_rc == 0 )); then
+            echo "Release $RELEASE_TAG already exists; uploading assets with --clobber"
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          elif [[ "${view_err,,}" == *"release not found"* ]]; then
+            echo "Creating release $RELEASE_TAG"
+            gh release create "$RELEASE_TAG" "${assets[@]}" \
+              --verify-tag --generate-notes \
+              --title "ST-FLIP Fluid $RELEASE_TAG"
+          else
+            printf '%s\n' "$view_err" >&2
+            exit "$view_rc"
+          fi
