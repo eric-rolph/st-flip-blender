@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
 import hashlib
 import json
 import math
 import os
-from pathlib import Path
 import platform
 import tempfile
+from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -23,7 +23,6 @@ from .benchmarks import (
     water_height_from_particles,
 )
 from .solver import Params, STFLIPSolver
-
 
 PAPER_VALIDATION_SCHEMA = "stflip-paper-reference-v1"
 DEFAULT_GLUG_SURFACE_TENSION = 0.072

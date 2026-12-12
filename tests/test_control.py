@@ -28,11 +28,11 @@ def _state_hash(solver) -> str:
 
 
 def _params(n=12, **overrides):
-    base = dict(
-        resolution=(n, n, n), gravity=(0.0, 0.0, -9.81), dx=1.0 / n,
-        frame_dt=1.0 / 24.0, cfl_target=8.0, particles_per_cell=2,
-        st_enabled=True, seed=7,
-    )
+    base = {
+        "resolution": (n, n, n), "gravity": (0.0, 0.0, -9.81), "dx": 1.0 / n,
+        "frame_dt": 1.0 / 24.0, "cfl_target": 8.0, "particles_per_cell": 2,
+        "st_enabled": True, "seed": 7,
+    }
     base.update(overrides)
     return Params(**base)
 
@@ -101,7 +101,7 @@ class TestObjective:
 
     def test_empty_objective_rejected(self):
         with pytest.raises(ValueError):
-            Objective().last_frame
+            _ = Objective().last_frame
 
 
 class TestCEM:
@@ -125,7 +125,7 @@ class TestCEM:
         def fake_rollout(_build, _genes, unit, _obj):
             return -float(np.sum((unit - target) ** 2))
 
-        import stflip.control as control
+        from stflip import control
         original = control.rollout_score
         control.rollout_score = fake_rollout
         try:
@@ -144,7 +144,7 @@ class TestCEM:
         def fake_rollout(_build, _genes, unit, _obj):
             return -abs(float(unit[0]) - 0.3)
 
-        import stflip.control as control
+        from stflip import control
         original = control.rollout_score
         control.rollout_score = fake_rollout
         try:
@@ -164,7 +164,7 @@ class TestCEM:
         def fake_rollout(_build, _genes, unit, _obj):
             return 1.0  # constant: never improves after gen 0
 
-        import stflip.control as control
+        from stflip import control
         original = control.rollout_score
         control.rollout_score = fake_rollout
         try:
@@ -185,7 +185,7 @@ class TestCEM:
             seen.append(float(unit[0]))
             return 0.0
 
-        import stflip.control as control
+        from stflip import control
         original = control.rollout_score
         control.rollout_score = fake_rollout
         try:

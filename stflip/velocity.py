@@ -13,7 +13,6 @@ from typing import TypeAlias
 
 import numpy as np
 
-
 VelocityVector: TypeAlias = Sequence[float] | np.ndarray
 
 

@@ -3,14 +3,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from stflip import cache, pressure
 from stflip import (
     FrameStats,
     Params,
     SolidBodyRotation,
     STFLIPSolver,
     UniformVelocity,
+    cache,
     cuda_diagnostics,
+    pressure,
 )
 from stflip.apertures import weighted_divergence
 from stflip.metrics import estimate_mac_grid_metrics, measure_frame
@@ -1822,6 +1823,7 @@ def test_shading_attributes_age_source_speed():
     """Exported attributes: age grows with time, source ids distinguish
     seeding sources, speed matches |velocity|, all aligned to positions."""
     import numpy as np
+
     from stflip import Params, STFLIPSolver
     n = 16
     s = STFLIPSolver(Params(resolution=(n, n, n), dx=1.0 / n,
@@ -1850,6 +1852,7 @@ def test_shading_attributes_age_source_speed():
 
 def test_shading_attributes_survive_outflow_and_reconcile():
     import numpy as np
+
     from stflip import Params, STFLIPSolver
     n = 16
     s = STFLIPSolver(Params(resolution=(n, n, n), dx=1.0 / n,
@@ -1866,5 +1869,5 @@ def test_shading_attributes_survive_outflow_and_reconcile():
     # attrs stay length-consistent with the culled particle set
     assert s.age.shape[0] == s.pos.shape[0]
     assert s.source_id.shape[0] == s.pos.shape[0]
-    pos, vel, attrs = s.get_render_particles_ex()
+    pos, _vel, attrs = s.get_render_particles_ex()
     assert len(attrs["age"]) == len(pos)

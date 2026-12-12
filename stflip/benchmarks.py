@@ -10,14 +10,13 @@ CSV and receive deterministic, interpolation-based error metrics.
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass
 import hashlib
 import math
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Mapping
 
 import numpy as np
-
 
 KLEEFSMAN_DOI = "10.1016/j.jcp.2004.12.007"
 STFLIP_DOI = "10.1145/3811289"
@@ -108,7 +107,7 @@ def benchmark_grid(
         dx = max(values) / int(longest_resolution)
     else:
         dx = _finite_positive(dx, "dx")
-    shape = tuple(max(1, int(math.ceil(value / dx - 1e-12))) for value in values)
+    shape = tuple(max(1, math.ceil(value / dx - 1e-12)) for value in values)
     return BenchmarkGrid(values, shape, float(dx))
 
 
@@ -475,7 +474,7 @@ def compare_gauge_series(
         sim_peak = int(np.argmax(predicted))
         ref_peak = int(np.argmax(observed))
         result[gauge] = {
-            "samples": int(len(times)),
+            "samples": len(times),
             "rmse_m": float(np.sqrt(np.mean(error * error))),
             "mae_m": float(np.mean(np.abs(error))),
             "bias_m": float(np.mean(error)),
@@ -489,11 +488,11 @@ def compare_gauge_series(
 
 
 __all__ = [
+    "KLEEFSMAN_DOI",
+    "STFLIP_DOI",
     "BenchmarkGrid",
     "GlugBenchmark",
-    "KLEEFSMAN_DOI",
     "KleefsmanBenchmark",
-    "STFLIP_DOI",
     "benchmark_grid",
     "compare_gauge_series",
     "load_gauge_reference",

@@ -2,8 +2,8 @@ import json
 
 import numpy as np
 import pytest
-import stflip.validation as validation_module
 
+import stflip.validation as validation_module
 from stflip.metrics import FRAME_FIELD_ORDER, SCHEMA_VERSION
 from stflip.validation import (
     MATCHED_CASES,

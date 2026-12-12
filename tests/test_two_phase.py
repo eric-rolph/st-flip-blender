@@ -237,8 +237,9 @@ def test_light_bubble_rises_through_liquid():
 def test_particle_count_conserved_closed_box():
     n = 20
     s = _two_phase(n=n, seed=7)
-    s.add_liquid_mask((lambda m: (m.__setitem__((slice(None), slice(None),
-                     slice(n // 2, None)), True) or m))(np.zeros((n, n, n), bool)))
+    mask = np.zeros((n, n, n), bool)
+    mask[:, :, n // 2 :] = True
+    s.add_liquid_mask(mask)
     s.fill_gas()
     n0 = s.pos.shape[0]
     for _ in range(4):

@@ -165,7 +165,7 @@ def rollout_score(build_solver, genes, unit, objective) -> float:
         # rollouts (measured: 28 s -> ~13 s per 32^3 rollout).
         import cupy
         cupy.get_default_memory_pool().free_all_blocks()
-    except Exception:
+    except Exception:  # noqa: S110
         pass
     return objective.score(positions_by_frame)
 
@@ -201,7 +201,7 @@ def optimize_forces(build_solver, genes, objective, *,
     dim = genome_dim(genes)
     if dim == 0:
         raise ValueError("no free parameters to optimize")
-    n_elite = max(2, int(round(population * elite_frac)))
+    n_elite = max(2, round(population * elite_frac))
     rng = np.random.default_rng(seed)
     if init_mean is not None:
         mean = np.clip(np.asarray(init_mean, dtype=float), 0.0, 1.0)

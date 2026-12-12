@@ -8,17 +8,16 @@ import hmac
 import importlib
 import json
 import math
-import numbers
 import ntpath
+import numbers
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import bpy
-
 
 CUPY_VERSION = "14.1.1"
 GPU_INSTALL_CANDIDATES = (
@@ -184,7 +183,7 @@ def estimate_bake_memory(dims, particles_per_cell: int) -> dict:
     }
 
 
-def _format_bytes(value: int | float) -> str:
+def _format_bytes(value: float) -> str:
     value = float(value)
     for suffix in ("B", "KiB", "MiB", "GiB", "TiB"):
         if value < 1024.0 or suffix == "TiB":
@@ -266,7 +265,7 @@ def estimate_paper_surface_memory(
         surface_core.SPHERE_RADIUS_DX / surface_core.VOXEL_SIZE_DX
         + 0.5 * surface_core.SPHERE_RAMP_WIDTH_VOXELS
     )
-    stencil_radius = int(math.ceil(support_voxels))
+    stencil_radius = math.ceil(support_voxels)
     candidate_count = (2 * stencil_radius + 1) ** 3
     splat_scratch = (
         chunk * candidate_count * _PAPER_SURFACE_SPLAT_BYTES_PER_CANDIDATE)
@@ -518,19 +517,19 @@ def _activate_runtime_path(candidate: Path | None) -> None:
 
 _activate_runtime_path(_configured_runtime_path())
 
-import numpy as np  # noqa: E402 - runtime path must be activated first
+import numpy as np  # runtime path must be activated first
 
-from ..stflip import cache  # noqa: E402
-from ..stflip import surface as surface_core  # noqa: E402
-from ..stflip.backend import (  # noqa: E402
+from ..stflip import cache
+from ..stflip import surface as surface_core
+from ..stflip.backend import (
     cuda_device_name,
     cuda_diagnostics,
     get_backend,
 )
-from ..stflip.solver import Params, STFLIPSolver  # noqa: E402
-from ..stflip.velocity import SolidBodyRotation, UniformVelocity  # noqa: E402
-from . import handlers, mesher, voxelize  # noqa: E402
-from .handlers import resolve_cache_dir  # noqa: E402
+from ..stflip.solver import Params, STFLIPSolver
+from ..stflip.velocity import SolidBodyRotation, UniformVelocity
+from . import handlers, mesher, voxelize
+from .handlers import resolve_cache_dir
 
 # The live solver cannot be stored on Blender ID properties; module state it is.
 _BAKE: dict = {}
@@ -759,8 +758,8 @@ def matching_resume_paper_surface_config(
         return (
             None,
             None,
-            f"Paper surfaces will not be extended during resume ({exc}); "
-            "use Rebuild Paper Surface Cache after the simulation finishes",
+            (f"Paper surfaces will not be extended during resume ({exc}); "
+            "use Rebuild Paper Surface Cache after the simulation finishes"),
         )
     return config, fingerprint, ""
 
@@ -905,9 +904,9 @@ def _scene_setup_provenance(scene):
             "limitations": [
                 "preview resolution and particle count",
                 "initial water fill height is an explicit preview choice",
-                "outlet pressure uses the boundary footprint; the authored "
+                ("outlet pressure uses the boundary footprint; the authored "
                 "10 m pipe length is reference geometry, not a simulated "
-                "conduit",
+                "conduit"),
                 "Blender Laplacian surfacing is not paper MCF reconstruction",
                 "unpublished production-scene details are not inferred",
             ],
@@ -1117,12 +1116,12 @@ def _scene_setup_provenance(scene):
             },
             "current_values": current_values,
             "limitations": [
-                "the paper does not publish the exact domain, nozzle, speed, "
-                "plate span, duration, or camera parameters",
-                "the plate is static; moving and deforming obstacles are not "
-                "supported",
-                "the refill source is an impinging jet, not a physical "
-                "pressure/head-controlled leak model",
+                ("the paper does not publish the exact domain, nozzle, speed, "
+                "plate span, duration, or camera parameters"),
+                ("the plate is static; moving and deforming obstacles are not "
+                "supported"),
+                ("the refill source is an impinging jet, not a physical "
+                "pressure/head-controlled leak model"),
                 "Blender Laplacian surfacing is not paper MCF reconstruction",
             ],
         }
@@ -1709,7 +1708,7 @@ def _preflight_candidate(candidate_dir: Path) -> dict:
     try:
         result = subprocess.run(
             [sys.executable, "-c", _CUDA_PREFLIGHT_SCRIPT],
-            capture_output=True, text=True, timeout=180, env=env,
+            check=False, capture_output=True, text=True, timeout=180, env=env,
         )
     except Exception as exc:
         return {"available": False,
@@ -2106,8 +2105,7 @@ def _owned_setup_cache_file_count(scene) -> int:
             (name.startswith("stflip_") and name.endswith(".npz"))
             or name == cache.META_NAME
             or name == cache.METRICS_NAME
-            or name.startswith(".stflip-writing-")
-            or name.startswith(".stflip-exporting-")
+            or name.startswith((".stflip-writing-", ".stflip-exporting-"))
         )
     )
 
@@ -4039,7 +4037,7 @@ class STFLIP_OT_rebuild_paper_surfaces(bpy.types.Operator):
             if self._timer is not None:
                 try:
                     context.window_manager.event_timer_remove(self._timer)
-                except Exception:
+                except Exception:  # noqa: S110
                     # A window can disappear while a modal operator is
                     # finishing.  Timer cleanup must not hide the rebuild
                     # result or leave the global rebuild state wedged.
@@ -4108,7 +4106,7 @@ class STFLIP_OT_rebuild_paper_surfaces(bpy.types.Operator):
                             stale_surface = mesher.scene_exclusive_output(
                                 scene, st.surface_object)
                             _set_surface_enabled(stale_surface, False)
-                        except Exception:
+                        except Exception:  # noqa: S110
                             pass
                         self.report(
                             {"WARNING"},
@@ -4388,7 +4386,8 @@ class STFLIP_OT_install_gpu(bpy.types.Operator):
             ]
             try:
                 result = subprocess.run(
-                    cmd, capture_output=True, text=True, timeout=1800)
+                    cmd, check=False, capture_output=True, text=True,
+                    timeout=1800)
             except Exception as exc:
                 attempts.append(
                     f"{candidate['label']} pip launch failed: {exc}")
@@ -4469,8 +4468,8 @@ class STFLIP_OT_export_cache(bpy.types.Operator):
     file_format: bpy.props.EnumProperty(
         name="Format",
         items=[
-            ("ALEMBIC", "Alembic (.abc)", "Animated mesh cache, widely "
-             "supported by render farms and DCCs"),
+            ("ALEMBIC", "Alembic (.abc)", ("Animated mesh cache, widely "
+             "supported by render farms and DCCs")),
             ("USD", "USD (.usdc)", "Universal Scene Description cache"),
         ],
         default="ALEMBIC",
@@ -4508,8 +4507,7 @@ class STFLIP_OT_export_cache(bpy.types.Operator):
         meta = cache.read_meta(resolve_cache_dir(scene)) or {}
         start = int(meta.get("frame_start", scene.frame_start))
         end = int(meta.get("frame_end_baked", scene.frame_end))
-        if end < start:
-            end = start
+        end = max(end, start)
 
         # The frame-change handler drives the output meshes, so stepping the
         # exporter across the range yields an animated cache. Temporarily

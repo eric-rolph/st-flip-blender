@@ -13,7 +13,6 @@ from bpy.props import (
 
 from ..stflip.experiments import PROFILE_ENUM_ITEMS
 
-
 _VELOCITY_MODE_ITEMS = [
     ("UNIFORM", "Uniform", "Use one world-space velocity vector"),
     (
@@ -33,8 +32,8 @@ class STFLIPObjectSettings(bpy.types.PropertyGroup):
             (
                 "INFLOW",
                 "Inflow",
-                "Emits liquid from a closed mesh, optionally over a frame "
-                "range",
+                ("Emits liquid from a closed mesh, optionally over a frame "
+                "range"),
             ),
             (
                 "OUTFLOW",
@@ -73,8 +72,8 @@ class STFLIPObjectSettings(bpy.types.PropertyGroup):
             ("TURBULENCE", "Turbulence",
              "Divergence-free curl noise for chaotic detail"),
             ("CONFINEMENT", "Vorticity Confinement",
-             "Re-energize the flow's own swirls (liveliness look control; "
-             "injects energy, so keep it off when judging physics)"),
+             ("Re-energize the flow's own swirls (liveliness look control; "
+             "injects energy, so keep it off when judging physics)")),
         ],
         default="TURBULENCE",
     )
@@ -171,15 +170,15 @@ class STFLIPObjectSettings(bpy.types.PropertyGroup):
             (
                 "VOLUME",
                 "Volume Sink",
-                "Delete particles inside this volume; this is a geometric "
-                "sink, not a pressure boundary",
+                ("Delete particles inside this volume; this is a geometric "
+                "sink, not a pressure boundary"),
             ),
             (
                 "PRESSURE",
                 "Pressure Outlet",
-                "Open covered exterior domain faces at atmospheric pressure "
+                ("Open covered exterior domain faces at atmospheric pressure "
                 "and remove particles after they cross those faces; the mesh "
-                "must intersect a domain boundary",
+                "must intersect a domain boundary"),
             ),
         ],
         default="VOLUME",
@@ -269,9 +268,9 @@ class STFLIPSettings(bpy.types.PropertyGroup):
             ("jacobi", "Jacobi-PCG",
              "Diagonal-preconditioned conjugate gradient (default)"),
             ("multigrid", "Multigrid-PCG",
-             "Geometric multigrid V-cycle preconditioner: far fewer "
+             ("Geometric multigrid V-cycle preconditioner: far fewer "
              "iterations at high resolution, transparently falls back to "
-             "Jacobi on small grids"),
+             "Jacobi on small grids")),
         ],
         default="jacobi",
         description="Preconditioner for the pressure projection. Multigrid "
@@ -350,14 +349,14 @@ class STFLIPSettings(bpy.types.PropertyGroup):
         name="Advection Bound",
         items=[
             ("global", "Global",
-             "Size every particle's advection sub-steps from the "
+             ("Size every particle's advection sub-steps from the "
              "domain-wide maximum speed (matches earlier releases "
-             "bit-for-bit)"),
+             "bit-for-bit)")),
             ("local", "Local",
-             "Local per-particle sub-step bound: faster in mixed "
+             ("Local per-particle sub-step bound: faster in mixed "
              "calm/fast scenes because calm regions stop paying the "
              "splash region's sub-step count, under the same strict "
-             "local-CFL displacement contract"),
+             "local-CFL displacement contract")),
         ],
         default="global",
         description="Speed bound used to size sub-stepped particle "
@@ -410,8 +409,8 @@ class STFLIPSettings(bpy.types.PropertyGroup):
         items=[
             ("auto", "Auto", "Use CUDA GPU when available, else CPU"),
             ("cpu", "CPU (NumPy)", "Portable CPU backend"),
-            ("cuda", "GPU (CUDA)", "NVIDIA GPU via compute-tested CuPy; "
-                                     "falls back to CPU with a warning"),
+            ("cuda", "GPU (CUDA)", ("NVIDIA GPU via compute-tested CuPy; "
+                                     "falls back to CPU with a warning")),
         ],
         default="auto",
     )
@@ -429,14 +428,14 @@ class STFLIPSettings(bpy.types.PropertyGroup):
             (
                 "FAST_PREVIEW",
                 "Fast Preview",
-                "Deterministic Geometry Nodes points-to-volume preview; "
-                "interactive, but not the paper's MCF reconstruction",
+                ("Deterministic Geometry Nodes points-to-volume preview; "
+                "interactive, but not the paper's MCF reconstruction"),
             ),
             (
                 "PAPER_MCF",
                 "Paper MCF",
-                "Paper-style dense reconstruction and mean-curvature-flow "
-                "iterations followed by CPU OpenVDB meshing",
+                ("Paper-style dense reconstruction and mean-curvature-flow "
+                "iterations followed by CPU OpenVDB meshing"),
             ),
         ],
         default="FAST_PREVIEW",

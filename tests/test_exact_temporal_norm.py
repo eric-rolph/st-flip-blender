@@ -76,12 +76,12 @@ class TestSolverParity:
         # Full jitter everywhere: mu(1) == 1.0 exactly, so the exact
         # normalization must not change a single bit.
         n = 12
-        base = dict(
-            resolution=(n, n, n), dx=1.0 / n, gravity=(0.0, 0.0, -9.81),
-            frame_dt=1.0 / 24.0, cfl_target=8.0, particles_per_cell=2,
-            st_enabled=True, adaptive_gamma=False, jitter_strength=1.0,
-            seed=5,
-        )
+        base = {
+            "resolution": (n, n, n), "dx": 1.0 / n, "gravity": (0.0, 0.0, -9.81),
+            "frame_dt": 1.0 / 24.0, "cfl_target": 8.0, "particles_per_cell": 2,
+            "st_enabled": True, "adaptive_gamma": False, "jitter_strength": 1.0,
+            "seed": 5,
+        }
         hashes = []
         for exact in (False, True):
             solver = _run(
@@ -94,11 +94,11 @@ class TestSolverParity:
         # A calm pool with adaptive gamma active is exactly where the
         # conditioning changes deposits.
         n = 12
-        base = dict(
-            resolution=(n, n, n), dx=1.0 / n, gravity=(0.0, 0.0, -9.81),
-            frame_dt=1.0 / 24.0, cfl_target=8.0, particles_per_cell=2,
-            st_enabled=True, adaptive_gamma=True, seed=5,
-        )
+        base = {
+            "resolution": (n, n, n), "dx": 1.0 / n, "gravity": (0.0, 0.0, -9.81),
+            "frame_dt": 1.0 / 24.0, "cfl_target": 8.0, "particles_per_cell": 2,
+            "st_enabled": True, "adaptive_gamma": True, "seed": 5,
+        }
         hashes = []
         for exact in (False, True):
             solver = _run(
@@ -121,12 +121,12 @@ class TestDepositedMassCalibration:
         # mean must equal m0 = ppc regardless of gamma.  Legacy weighting
         # instead scales the deposit by mu(gamma).
         n = 12
-        base = dict(
-            resolution=(n, n, n), dx=1.0 / n, gravity=(0.0, 0.0, 0.0),
-            frame_dt=1.0 / 24.0, cfl_target=4.0, particles_per_cell=8,
-            st_enabled=True, adaptive_gamma=False,
-            jitter_strength=strength, seed=11,
-        )
+        base = {
+            "resolution": (n, n, n), "dx": 1.0 / n, "gravity": (0.0, 0.0, 0.0),
+            "frame_dt": 1.0 / 24.0, "cfl_target": 4.0, "particles_per_cell": 8,
+            "st_enabled": True, "adaptive_gamma": False,
+            "jitter_strength": strength, "seed": 11,
+        }
         full = np.ones((n,) * 3, dtype=bool)
         means = {}
         for exact in (False, True):
@@ -147,12 +147,12 @@ class TestTwoPhaseInterface:
         # liquid fraction as mu(0) / (mu(0) + 1) ~ 0.48 instead of 0.5,
         # biasing face densities toward gas.
         n = 12
-        base = dict(
-            resolution=(n, n, n), dx=1.0 / n, gravity=(0.0, 0.0, 0.0),
-            frame_dt=1.0 / 24.0, cfl_target=4.0, particles_per_cell=8,
-            st_enabled=True, adaptive_gamma=True, two_phase=True,
-            rho_gas=1.2, seed=7,
-        )
+        base = {
+            "resolution": (n, n, n), "dx": 1.0 / n, "gravity": (0.0, 0.0, 0.0),
+            "frame_dt": 1.0 / 24.0, "cfl_target": 4.0, "particles_per_cell": 8,
+            "st_enabled": True, "adaptive_gamma": True, "two_phase": True,
+            "rho_gas": 1.2, "seed": 7,
+        }
 
         def setup(s):
             s.add_liquid_mask(_pool_mask(n))

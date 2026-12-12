@@ -93,7 +93,7 @@ def _prolong(xp, e, nfx, nfy, nfz):
 
 
 class _Level:
-    __slots__ = ("kx", "ky", "kz", "solvable", "inv_diag", "shape")
+    __slots__ = ("inv_diag", "kx", "ky", "kz", "shape", "solvable")
 
     def __init__(self, xp, kx, ky, kz, solvable):
         self.kx = kx

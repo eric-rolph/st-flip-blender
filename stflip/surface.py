@@ -19,7 +19,6 @@ from typing import Any
 
 import numpy as np
 
-
 VOXEL_SIZE_DX = 0.5
 SPHERE_RADIUS_DX = 0.5
 GAUSSIAN_SIGMA_DX = 2.0
@@ -156,7 +155,7 @@ def sphere_ramp(distance, radius: float, voxel_size: float, *, array_module=None
 def _gaussian_kernel(xp, sigma_voxels: float):
     sigma_voxels = _validate_real(
         sigma_voxels, "sigma_voxels", positive=True)
-    radius = max(1, int(math.ceil(GAUSSIAN_TRUNCATE * sigma_voxels)))
+    radius = max(1, math.ceil(GAUSSIAN_TRUNCATE * sigma_voxels))
     offsets = xp.arange(-radius, radius + 1, dtype=xp.float32)
     sigma = xp.asarray(sigma_voxels, dtype=xp.float32)
     kernel = xp.exp(-0.5 * (offsets / sigma) ** 2).astype(xp.float32)
@@ -350,7 +349,7 @@ def _default_padding(iterations: int) -> int:
     # Explicit curvature flow has diffusion distance O(sqrt(k*dtau)). Add two
     # guard samples beyond that band; the compact sphere ramp itself is already
     # included in the crop bounds.
-    return int(math.ceil(math.sqrt(iterations / 3.0))) + 2
+    return math.ceil(math.sqrt(iterations / 3.0)) + 2
 
 
 def _host_bounds(positions, xp) -> tuple[np.ndarray, np.ndarray]:
@@ -390,7 +389,7 @@ def _splat_union_of_spheres(
 ) -> None:
     """Chunked compact-stencil max scatter for union-of-spheres density."""
     support = sphere_radius + 0.5 * voxel_size
-    stencil_radius = int(math.ceil(support / voxel_size))
+    stencil_radius = math.ceil(support / voxel_size)
     axis_offsets = xp.arange(
         -stencil_radius, stencil_radius + 1, dtype=xp.int32)
     oi, oj, ok = xp.meshgrid(
@@ -602,9 +601,9 @@ __all__ = [
     "NORMAL_EPSILON",
     "SPHERE_RADIUS_DX",
     "SPHERE_RAMP_WIDTH_VOXELS",
-    "SurfaceReconstruction",
     "SURFACE_ISOVALUE",
     "VOXEL_SIZE_DX",
+    "SurfaceReconstruction",
     "feature_mask",
     "gaussian_blur",
     "mean_curvature_flow",

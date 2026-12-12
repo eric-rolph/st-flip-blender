@@ -245,7 +245,7 @@ class _ConservativeMultiScaleStage:
         device: str,
     ):
         self.prefix = str(prefix)
-        self.c_in = int(len(px_in))
+        self.c_in = len(px_in)
         self.hidden_channels = int(hidden_channels)
         self.dilation_mid = int(dilation_mid)
         self.max_omega = float(max_omega)
@@ -734,7 +734,7 @@ class ConservativeGyroCorrector3D:
         omega = max_o * np.tanh(raw[:3])  # (3, nx, ny, nz)
         gamma = max_g * np.where(raw[3] >= 0.0, np.tanh(raw[3]), 0.0)  # (nx, ny, nz)
 
-        nx, ny, nz = gamma.shape
+        _nx, _ny, _nz = gamma.shape
         u_m = u_in.astype(np.float64) * (u_valid != 0)
         u_m[0, :, :] = 0.0
         u_m[-1, :, :] = 0.0

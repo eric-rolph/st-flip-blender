@@ -16,7 +16,6 @@ import tomllib
 import zipfile
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
 TOP_LEVEL_FILES = (
     "__init__.py",

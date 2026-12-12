@@ -68,7 +68,7 @@ class TestOperator:
 
 class TestSolve:
     def test_identity_away_from_interface(self):
-        delta, mask, coefs, rho, u_hat, _dx = _band_problem()
+        _delta, mask, coefs, rho, u_hat, _dx = _band_problem()
         kx, ky, kz = coefs
         u, _it, rel = st_implicit.stabilize_component(
             np, u_hat, rho, kx, ky, kz, mask, tol=1e-6)
@@ -90,7 +90,7 @@ class TestSolve:
         sigma = 1.0
         rho_val = 1000.0
         dt_b = math.sqrt(rho_val * dx ** 3 / (4.0 * math.pi * sigma))
-        delta, mask, coefs, rho, u_hat, _dx = _band_problem(
+        _delta, mask, coefs, rho, u_hat, _dx = _band_problem(
             n=n, sigma=sigma, dt=0.5 * dt_b)
         kx, ky, kz = coefs
         u, _it, _rel = st_implicit.stabilize_component(

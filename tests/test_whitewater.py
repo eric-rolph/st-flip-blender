@@ -27,7 +27,7 @@ def test_dam_break_emits_and_stays_finite():
         out = ww.step(s.p.frame_dt)
         emitted_total += out.get("emitted", 0)
     assert emitted_total > 0, "an energetic dam break must emit whitewater"
-    pos, vel, kind, life = ww.get_render_particles()
+    pos, vel, kind, _life = ww.get_render_particles()
     assert np.all(np.isfinite(pos)) and np.all(np.isfinite(vel))
     size = np.asarray(s.size)
     assert np.all(pos >= 0.0) and np.all(pos <= size[None, :])
@@ -79,7 +79,7 @@ def test_spray_falls_and_bubble_rises():
     z0 = s.be.to_numpy(ww.pos)[:, 2].copy()
     for _ in range(3):
         ww.step(s.p.frame_dt)
-    pos, _vel, kind, _life = ww.get_render_particles()
+    pos, _vel, _kind, _life = ww.get_render_particles()
     assert pos[0, 2] < z0[0] - 0.01, "spray must fall under gravity"
     assert pos[1, 2] > z0[1] + 0.005, "bubble must rise by buoyancy"
 

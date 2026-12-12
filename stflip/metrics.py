@@ -15,7 +15,6 @@ from typing import Any
 
 import numpy as np
 
-
 METRICS_SCHEMA = "stflip.frame_metrics"
 # Version 3 (roadmap ENER-M0, the single deliberate frame-record bump):
 # adds the angular-momentum estimates and optional phase-weighted masses.

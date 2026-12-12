@@ -9,10 +9,9 @@ ordinary Python and CI.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 from types import MappingProxyType
-
 
 CUSTOM_PROFILE_ID = "CUSTOM"
 PAPER_INSPIRED_GEOMETRY_NOTE = (
@@ -178,7 +177,7 @@ _ENSTROPHY_MATRIX = (
 )
 ENSTROPHY_PROFILES = tuple(
     _profile(
-        f"ENSTROPHY_CFL_{cfl}_FLIP_{int(round(blend * 100)):02d}",
+        f"ENSTROPHY_CFL_{cfl}_FLIP_{round(blend * 100):02d}",
         f"Enstrophy - CFL {cfl}, FLIP {blend:.2f}",
         f"ST-FLIP enstrophy analog at target CFL {cfl} and FLIP fraction "
         f"{blend:.2f}; the paper's CFL 1 branches use an unavailable true "
@@ -289,7 +288,6 @@ __all__ = [
     "ENSTROPHY_PROFILES",
     "EXPERIMENT_PROFILES",
     "EXPERIMENT_PROFILE_ITEMS",
-    "ExperimentProfile",
     "LAMINAR_DAM_BREAK_PROFILES",
     "PAPER_DEFAULTS",
     "PAPER_INSPIRED_GEOMETRY_NOTE",
@@ -297,6 +295,7 @@ __all__ = [
     "PROFILES",
     "PROFILE_BY_ID",
     "PROFILE_ENUM_ITEMS",
+    "ExperimentProfile",
     "get_profile",
     "profile_provenance",
 ]

@@ -12,13 +12,12 @@ solver before it is allowed into a production step.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import itertools
 import math
-from typing import Iterable
+from collections.abc import Iterable
+from dataclasses import dataclass
 
 import numpy as np
-
 
 FACE_NEIGHBOR_OFFSETS = np.asarray(
     [(-1, 0, 0), (1, 0, 0), (0, -1, 0),

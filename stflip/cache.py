@@ -5,11 +5,11 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
-from numbers import Integral
 import os
 import re
 import tempfile
 import zipfile
+from numbers import Integral
 
 import numpy as np
 
@@ -1120,8 +1120,7 @@ def clear(cache_dir: str) -> int:
         if ((name.startswith("stflip_") and name.endswith(".npz"))
                 or name == META_NAME
                 or name == METRICS_NAME
-                or name.startswith(".stflip-writing-")
-                or name.startswith(".stflip-exporting-")):
+                or name.startswith((".stflip-writing-", ".stflip-exporting-"))):
             os.remove(os.path.join(cache_dir, name))
             n += 1
     return n

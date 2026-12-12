@@ -5,15 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 import math
-from pathlib import Path
 import sys
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from stflip.paper_validation import (  # noqa: E402
+from stflip.paper_validation import (
     DEFAULT_GLUG_SURFACE_TENSION,
     PaperRunConfig,
     run_glug_benchmark,

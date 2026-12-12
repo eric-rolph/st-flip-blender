@@ -12,13 +12,12 @@ from stflip.experiments import (
     LAMINAR_DAM_BREAK_PROFILES,
     PAPER_DEFAULTS,
     PARTICLE_COUNT_PROFILES,
-    PROFILES,
     PROFILE_BY_ID,
     PROFILE_ENUM_ITEMS,
+    PROFILES,
     get_profile,
     profile_provenance,
 )
-
 
 COMMON_SETTINGS = {
     "jitter_strength": 1.0,

@@ -1,6 +1,7 @@
 """ERR-M1: step-control signals, controller law, and solver diagnostics."""
 
 import hashlib
+import itertools
 
 import numpy as np
 import pytest
@@ -19,11 +20,11 @@ def _state_hash(solver) -> str:
 
 
 def _dam_params(n=12, **overrides):
-    base = dict(
-        resolution=(n, n, n), dx=1.0 / n, gravity=(0.0, 0.0, -9.81),
-        frame_dt=1.0 / 24.0, cfl_target=8.0, particles_per_cell=2,
-        st_enabled=True, seed=6,
-    )
+    base = {
+        "resolution": (n, n, n), "dx": 1.0 / n, "gravity": (0.0, 0.0, -9.81),
+        "frame_dt": 1.0 / 24.0, "cfl_target": 8.0, "particles_per_cell": 2,
+        "st_enabled": True, "seed": 6,
+    }
     base.update(overrides)
     return Params(**base)
 
@@ -75,7 +76,7 @@ class TestControllerLaw:
         # After arming (3 quiet substeps), every subsequent step raises:
         # geometric recovery, not one raise per three steps.
         armed = rs[step_control.QUIET_STEPS - 1 :]
-        for before, after in zip(armed[:-1], armed[1:]):
+        for before, after in itertools.pairwise(armed):
             assert after == pytest.approx(
                 min(1.0, before * step_control.BETA_UP))
 

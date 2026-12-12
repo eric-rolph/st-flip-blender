@@ -177,7 +177,7 @@ class Backend:
                     "new GPU architectures kernel compilation may fail with "
                     "CUDA_ERROR_NO_BINARY_FOR_GPU. Set the variable before "
                     "importing cupy.")
-            import cupy  # noqa: F811 - optional dependency
+            import cupy  # optional dependency
 
             self.xp = cupy
             # cupy.add.at exists since CuPy 13; cupyx.scatter_add is the

@@ -22,7 +22,7 @@ def _setup(n=16, seed=3):
 
 def test_pcg_converges_and_solves():
     rhs, kx, ky, kz, liquid = _setup()
-    p, iters, rel = pressure.solve(np, rhs, kx, ky, kz, liquid,
+    p, _iters, rel = pressure.solve(np, rhs, kx, ky, kz, liquid,
                                    tol=1e-6, max_iter=2000)
     assert rel < 1e-5
     ap = pressure.apply_laplacian(np, p, kx, ky, kz, liquid)
@@ -32,7 +32,7 @@ def test_pcg_converges_and_solves():
 
 def test_operator_symmetry():
     rng = np.random.default_rng(0)
-    rhs, kx, ky, kz, liquid = _setup(n=8)
+    _rhs, kx, ky, kz, liquid = _setup(n=8)
     # Non-binary coefficients exercise the fractional-aperture operator; the
     # same face value must contribute symmetrically to its two incident cells.
     kx *= rng.uniform(0.05, 1.0, size=kx.shape)
@@ -48,7 +48,7 @@ def test_operator_symmetry():
 
 def test_zero_rhs_gives_zero_pressure():
     rhs, kx, ky, kz, liquid = _setup()
-    p, iters, rel = pressure.solve(np, rhs * 0.0, kx, ky, kz, liquid)
+    p, iters, _rel = pressure.solve(np, rhs * 0.0, kx, ky, kz, liquid)
     assert np.allclose(p, 0.0)
     assert iters == 0
 

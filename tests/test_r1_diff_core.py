@@ -11,7 +11,7 @@ import pytest
 
 wp = pytest.importorskip("warp")
 
-from stflip.diff import (  # noqa: E402
+from stflip.diff import (
     ParticleState,
     WarpConfig,
     compute_sobol_owen_xi,
@@ -19,11 +19,11 @@ from stflip.diff import (  # noqa: E402
     resolve_device,
     update_temporal_jitter,
 )
-from stflip.diff.validation_r1 import (  # noqa: E402
+from stflip.diff.validation_r1 import (
     run_gate_a_parity,
     run_gate_b_gradcheck,
 )
-from stflip.sampling import temporal_xi  # noqa: E402
+from stflip.sampling import temporal_xi
 
 
 def _test_device() -> str:
