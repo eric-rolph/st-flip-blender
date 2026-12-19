@@ -23,9 +23,12 @@ the module is bpy-free and runs on NumPy or CuPy via the solver's backend.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
+
+from . import surface_tension
 
 FOAM, BUBBLE, SPRAY = 0, 1, 2
 
@@ -80,6 +83,25 @@ class Whitewater:
     def _sample_phi(self, pos):
         s = self.solver
         return s._sample_cells(s._grids["c_phi"], self._local(pos))
+
+    def _solid_mask_for_grid(self):
+        s = self.solver
+        if s._grid_origin is not None:
+            lo = s._grid_origin
+            sx, sy, sz = s._grids["c_phi"].shape
+            return s.sdf[
+                lo[0]:lo[0] + sx, lo[1]:lo[1] + sy, lo[2]:lo[2] + sz] < 0.0
+        _, _, _, solid_c = s._solid_face_apertures()
+        return solid_c
+
+    def _classification_phi_grid(self):
+        s = self.solver
+        c_phi = s._grids["c_phi"]
+        solid_c = self._solid_mask_for_grid()
+        if bool(solid_c.any()):
+            return surface_tension.extrapolate_solid_collar(
+                s.be.xp, c_phi, solid_c)
+        return c_phi
 
     # -------------------------------------------------------------- emission
 
@@ -151,13 +173,18 @@ class Whitewater:
         self.vel = xp.concatenate([self.vel, new_vel.astype(xp.float32)])
         self.life = xp.concatenate([self.life, new_life.astype(xp.float32)])
         self.kind = xp.concatenate([self.kind, new_kind])
+        if s._sdf_grad is not None and self.pos.shape[0]:
+            self.pos, self.vel = s._push_out_of_solids(self.pos, vel=self.vel)
         return total
 
     # ---------------------------------------------------------------- update
 
-    def _classify(self) -> None:
-        xp = self.solver.be.xp
-        phi = self._sample_phi(self.pos)
+    def _classify(self, phi_grid=None) -> None:
+        s = self.solver
+        xp = s.be.xp
+        if phi_grid is None:
+            phi_grid = self._classification_phi_grid()
+        phi = s._sample_cells(phi_grid, self._local(self.pos))
         self.kind = xp.where(
             phi > self.p.bubble_phi, np.int8(BUBBLE),
             xp.where(phi < self.p.spray_phi, np.int8(SPRAY),
@@ -174,35 +201,53 @@ class Whitewater:
         if self.pos.shape[0] == 0:
             return self.counts()
 
+        phi_grid = self._classification_phi_grid()
         g = xp.asarray(s.p.gravity, dtype=xp.float32)
         g_mag = float(np.linalg.norm(s.p.gravity))
-        h = dt / max(int(p.substeps), 1)
-        for _ in range(max(int(p.substeps), 1)):
-            self._classify()
+        n_sub = max(int(p.substeps), 1)
+        h = dt / n_sub
+        drag = max(float(p.drag), 0.0)
+        if drag > 0.0:
+            decay = np.float32(math.exp(-drag * h))
+            eff_h = np.float32(
+                -math.expm1(-drag * h) / drag if drag * h > 1e-6
+                else h * (1.0 - 0.5 * drag * h))
+        else:
+            decay = np.float32(1.0)
+            eff_h = np.float32(h)
+
+        for _ in range(n_sub):
+            if s._sdf_grad is not None:
+                self.pos, self.vel = s._push_out_of_solids(
+                    self.pos, vel=self.vel)
+            self._classify(phi_grid=phi_grid)
             v_field = self._sample_vel(self.pos)
             foam = self.kind == FOAM
             bubble = self.kind == BUBBLE
             spray = self.kind == SPRAY
             # Foam: ride the surface flow exactly.
             vel = xp.where(foam[:, None], v_field, self.vel)
-            # Bubbles: buoyancy against gravity plus drag toward the field.
+            # Bubbles: buoyancy against gravity plus exact exponential drag.
             up = (-g / max(g_mag, 1e-9)) if g_mag > 0 else g * 0.0
             acc_b = up[None, :] * (p.buoyancy * g_mag)
             vel = xp.where(
                 bubble[:, None],
-                vel + h * (acc_b + p.drag * (v_field - vel)),
+                v_field + (vel - v_field) * decay + acc_b * eff_h,
                 vel)
-            # Spray: ballistic plus drag toward the (air) field.
+            # Spray: ballistic plus exact exponential drag toward the field.
             vel = xp.where(
                 spray[:, None],
-                vel + h * (g[None, :] + p.drag * (v_field - vel)),
+                v_field + (vel - v_field) * decay + g[None, :] * eff_h,
                 vel)
             self.vel = vel.astype(xp.float32)
             self.pos = self.pos + h * self.vel
+            if s._sdf_grad is not None:
+                self.pos, self.vel = s._push_out_of_solids(
+                    self.pos, vel=self.vel)
             # Ageing: foam and spray expire; bubbles persist until they
             # surface (where classification turns them into foam).
-            decay = xp.where(self.kind == BUBBLE, 0.1, 1.0)
-            self.life = self.life - h * decay
+            decay_life = xp.where(self.kind == BUBBLE, 0.1, 1.0)
+            self.life = self.life - h * decay_life
 
         # Cull: expired or outside the domain; then cap at max_particles by
         # dropping the oldest survivors.

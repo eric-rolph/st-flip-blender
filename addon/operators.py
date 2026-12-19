@@ -14,7 +14,10 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import time
+import types
 from pathlib import Path
 
 import bpy
@@ -534,11 +537,17 @@ from .handlers import resolve_cache_dir
 # The live solver cannot be stored on Blender ID properties; module state it is.
 _BAKE: dict = {}
 _SURFACE_BAKE: dict = {}
+_GPU_INSTALL: dict = {}
 
 
 def surface_rebuild_running() -> bool:
     """Return whether this Blender process is rebuilding paper surfaces."""
     return bool(_SURFACE_BAKE.get("running"))
+
+
+def gpu_install_running() -> bool:
+    """Return whether this Blender process is installing CUDA support."""
+    return bool(_GPU_INSTALL.get("running"))
 
 
 def _canonical_json_bytes(value) -> bytes:
@@ -1698,18 +1707,88 @@ raise SystemExit(0 if payload["available"] else 2)
 """
 
 
-def _preflight_candidate(candidate_dir: Path) -> dict:
+def _run_subprocess_cancellable(
+    cmd,
+    *,
+    env=None,
+    timeout: float = 1800.0,
+    cancel_event: threading.Event | None = None,
+) -> tuple[int, str, str, bool]:
+    """Run a subprocess with cancellation polling and without pipe deadlocks."""
+    with (
+        tempfile.TemporaryFile(
+            mode="w+", encoding="utf-8", errors="replace",
+        ) as out_file,
+        tempfile.TemporaryFile(
+            mode="w+", encoding="utf-8", errors="replace",
+        ) as err_file,
+    ):
+        proc = subprocess.Popen(
+            cmd,
+            stdout=out_file,
+            stderr=err_file,
+            env=env,
+        )
+        deadline = time.monotonic() + timeout
+        cancelled = False
+        timed_out = False
+        while proc.poll() is None:
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5.0)
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                proc.kill()
+                proc.wait(timeout=5.0)
+                break
+            if cancel_event is not None:
+                cancel_event.wait(0.1)
+            else:
+                time.sleep(0.1)
+        out_file.seek(0)
+        err_file.seek(0)
+        stdout = out_file.read()
+        stderr = err_file.read()
+        if timed_out:
+            raise subprocess.TimeoutExpired(
+                cmd, timeout, output=stdout, stderr=stderr,
+            )
+        return int(proc.returncode or 0), stdout, stderr, cancelled
+
+
+def _preflight_candidate(
+    candidate_dir: Path,
+    cancel_event: threading.Event | None = None,
+) -> dict:
     env = os.environ.copy()
     env["CUPY_COMPILE_WITH_PTX"] = "1"
     current_pythonpath = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = (str(candidate_dir) +
                          (os.pathsep + current_pythonpath
                           if current_pythonpath else ""))
+    cmd = [sys.executable, "-c", _CUDA_PREFLIGHT_SCRIPT]
     try:
-        result = subprocess.run(
-            [sys.executable, "-c", _CUDA_PREFLIGHT_SCRIPT],
-            check=False, capture_output=True, text=True, timeout=180, env=env,
-        )
+        if cancel_event is None:
+            result = subprocess.run(
+                cmd,
+                check=False, capture_output=True, text=True, timeout=180,
+                env=env,
+            )
+        else:
+            returncode, stdout, stderr, cancelled = _run_subprocess_cancellable(
+                cmd, env=env, timeout=180.0, cancel_event=cancel_event,
+            )
+            if cancelled:
+                return {"available": False, "error": "cancelled"}
+            result = types.SimpleNamespace(
+                returncode=returncode, stdout=stdout, stderr=stderr,
+            )
     except Exception as exc:
         return {"available": False,
                 "error": f"preflight process failed: {exc}"}
@@ -2664,6 +2743,9 @@ class STFLIP_OT_bake(bpy.types.Operator):
             return False
         if _SURFACE_BAKE.get("running"):
             self.report({"WARNING"}, "Cancel the paper surface rebuild first")
+            return False
+        if _GPU_INSTALL.get("running"):
+            self.report({"WARNING"}, "Wait for CUDA GPU installation to finish first")
             return False
         if st.domain is None:
             message = "Set a domain object first"
@@ -3872,6 +3954,9 @@ class STFLIP_OT_rebuild_paper_surfaces(bpy.types.Operator):
         if _SURFACE_BAKE.get("running"):
             self.report({"WARNING"}, "A paper surface rebuild is already running")
             return False
+        if _GPU_INSTALL.get("running"):
+            self.report({"WARNING"}, "Wait for CUDA GPU installation to finish first")
+            return False
         scene = context.scene
         st = scene.stflip
         if not st.create_surface or st.surface_method != "PAPER_MCF":
@@ -3969,6 +4054,7 @@ class STFLIP_OT_rebuild_paper_surfaces(bpy.types.Operator):
             st.paper_mcf_iterations,
             st.paper_mesh_adaptivity,
             backend.name,
+            calm_iterations=getattr(st, "paper_calm_smoothing_iterations", 0),
         )
         fingerprint = paper_surface_fingerprint(config)
         _SURFACE_BAKE.update({
@@ -4248,6 +4334,8 @@ class STFLIP_OT_refresh_surface(bpy.types.Operator):
                 st.paper_mcf_iterations,
                 st.paper_mesh_adaptivity,
                 backend_name,
+                calm_iterations=getattr(
+                    st, "paper_calm_smoothing_iterations", 0),
             )
             if (not isinstance(active_config, dict)
                     or paper_surface_fingerprint(requested_config)
@@ -4343,41 +4431,25 @@ class STFLIP_OT_free_bake(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class STFLIP_OT_install_gpu(bpy.types.Operator):
-    """Install and compute-test a pinned CuPy runtime for this Blender."""
-    bl_idname = "stflip.install_gpu"
-    bl_label = "Install GPU Support (CUDA)"
-    bl_options = {"REGISTER"}
-
-    def execute(self, context):
-        if _BAKE.get("running") or _SURFACE_BAKE.get("running"):
-            self.report({"WARNING"}, "Cancel the running bake or rebuild first")
-            return {"CANCELLED"}
-        st = context.scene.stflip
-        root = _runtime_root(create=True)
-        if root is None:
-            self.report({"ERROR"}, "Blender user modules directory unavailable")
-            return {"CANCELLED"}
-
-        # Deep Blender config trees (MS-Store) push CuPy's nested headers past
-        # Windows' 260-char MAX_PATH, so install into a shallow per-user root
-        # instead; the active.txt marker stays in the modules runtime root.
-        install_root = _install_target_root(create=True) or root
-
-        attempts = []
-        for candidate in GPU_INSTALL_CANDIDATES:
-            # Keep the directory name SHORT as well: even moderate roots plus
-            # a verbose name (slug-version-nanoseconds) broke .pyd loading
-            # ("DLL load failed ... filename or extension is too long").
+def _gpu_install_worker(state: dict) -> None:
+    """Download, unpack, and preflight pinned CuPy wheels off the UI thread."""
+    attempts = []
+    cancel_event = state["cancel_event"]
+    install_root = state["install_root"]
+    try:
+        for candidate in state["candidates"]:
+            if cancel_event.is_set():
+                state["outcome"] = "CANCELLED"
+                return
             nonce = format(time.time_ns() % 0xFFFFFF, "x")
             install_dir = install_root / f"{candidate['slug']}-{nonce}"
             install_dir.mkdir(parents=True, exist_ok=False)
             installing_marker = install_dir / _INSTALLING_RUNTIME_FILE
             installing_marker.write_text(
                 f"pid={os.getpid()}\n", encoding="utf-8")
-            st.bake_status = f"Installing {candidate['label']}..."
+            state["status"] = f"Installing {candidate['label']}..."
             cmd = [
-                sys.executable, "-m", "pip", "install",
+                state["executable"], "-m", "pip", "install",
                 "--disable-pip-version-check",
                 "--only-binary=:all:",
                 "--upgrade", "--upgrade-strategy", "only-if-needed",
@@ -4385,75 +4457,253 @@ class STFLIP_OT_install_gpu(bpy.types.Operator):
                 candidate["requirement"],
             ]
             try:
-                result = subprocess.run(
-                    cmd, check=False, capture_output=True, text=True,
-                    timeout=1800)
+                returncode, stdout, stderr, cancelled = (
+                    _run_subprocess_cancellable(
+                        cmd, timeout=1800.0, cancel_event=cancel_event,
+                    )
+                )
             except Exception as exc:
                 attempts.append(
                     f"{candidate['label']} pip launch failed: {exc}")
-                _safe_remove_runtime_dir(install_dir, root)
+                _safe_remove_runtime_dir(install_dir, install_root)
                 continue
-            if result.returncode != 0:
+            if cancelled or cancel_event.is_set():
+                _safe_remove_runtime_dir(install_dir, install_root)
+                state["outcome"] = "CANCELLED"
+                return
+            if returncode != 0:
+                detail = _process_failure_detail(types.SimpleNamespace(
+                    returncode=returncode, stdout=stdout, stderr=stderr,
+                ))
                 attempts.append(
-                    f"{candidate['label']} install failed: "
-                    f"{_process_failure_detail(result)}")
-                _safe_remove_runtime_dir(install_dir, root)
+                    f"{candidate['label']} install failed: {detail}")
+                _safe_remove_runtime_dir(install_dir, install_root)
                 continue
 
             # Preserve Blender's own tested NumPy.  The isolated CuPy runtime
             # can resolve that existing module, while CUDA component wheels
             # and cuda-pathfinder remain inside this candidate directory.
+            state["status"] = f"Testing {candidate['label']}..."
             removed_numpy = remove_shadow_numpy(install_dir)
             importlib.invalidate_caches()
-            preflight = _preflight_candidate(install_dir)
+            preflight = _preflight_candidate(
+                install_dir, cancel_event=cancel_event)
+            if cancel_event.is_set():
+                _safe_remove_runtime_dir(install_dir, install_root)
+                state["outcome"] = "CANCELLED"
+                return
             if not preflight["available"]:
                 attempts.append(
                     f"{candidate['label']} compute preflight failed: "
                     f"{preflight['error'] or 'unknown CUDA error'}")
-                _safe_remove_runtime_dir(install_dir, root)
+                _safe_remove_runtime_dir(install_dir, install_root)
                 continue
 
-            _write_active_runtime(install_dir)
-            installing_marker.unlink(missing_ok=True)
-            _switch_runtime_path(install_dir)
-            active = current_cuda_diagnostics(force=True)
-            if active["available"]:
-                cleanup_inactive_cuda_runtimes(install_dir)
-            from . import panels
-            panels.invalidate_gpu_state()
+            state["install_dir"] = install_dir
+            state["candidate"] = candidate
+            state["preflight"] = preflight
+            state["removed_numpy"] = removed_numpy
+            state["outcome"] = "INSTALLED"
+            return
 
-            preserved = (f"; preserved Blender NumPy {np.__version__}"
-                         if removed_numpy else "")
-            device = preflight["device"] or "CUDA device 0"
-            if active["available"]:
-                device = active["device"] or device
-                st.bake_status = f"CUDA ready: {device}"
-                self.report(
-                    {"INFO"},
-                    f"Installed {candidate['requirement']}; CUDA compute "
-                    f"passed on {device}{preserved}",
-                )
-            else:
-                # A failed CuPy DLL can remain loaded in a Windows process and
-                # cannot be unloaded safely.  The clean subprocess proved the
-                # selected runtime; the marker activates it on next launch.
-                st.bake_status = "CUDA installed; restart Blender to activate"
-                self.report(
-                    {"WARNING"},
-                    f"Installed {candidate['requirement']} and clean-process "
-                    f"compute passed on {device}, but this Blender still has "
-                    f"stale CUDA modules ({active['error']}). Restart Blender"
-                    f"{preserved}.",
-                )
-            return {"FINISHED"}
+        state["detail"] = (
+            "; ".join(attempts) or "No compatible wheel was attempted")
+        state["outcome"] = "FAILED"
+    except Exception as exc:
+        state["detail"] = f"{type(exc).__name__}: {exc}"
+        state["outcome"] = "FAILED"
 
-        detail = "; ".join(attempts) or "No compatible wheel was attempted"
-        message = (
-            "CUDA support installation failed. Update the NVIDIA driver, "
-            "confirm Internet/PyPI access, then retry. " + detail)
-        st.bake_status = message
-        self.report({"ERROR"}, message[-1800:])
-        return {"CANCELLED"}
+
+class STFLIP_OT_install_gpu(bpy.types.Operator):
+    """Install and compute-test a pinned CuPy runtime for this Blender."""
+    bl_idname = "stflip.install_gpu"
+    bl_label = "Install GPU Support (CUDA)"
+    bl_options = {"REGISTER"}
+
+    _timer = None
+
+    def _setup(self, context) -> bool:
+        if _BAKE.get("running") or _SURFACE_BAKE.get("running"):
+            self.report({"WARNING"}, "Cancel the running bake or rebuild first")
+            return False
+        if _GPU_INSTALL.get("running"):
+            self.report({"WARNING"}, "CUDA GPU installation is already running")
+            return False
+        root = _runtime_root(create=True)
+        if root is None:
+            self.report({"ERROR"}, "Blender user modules directory unavailable")
+            return False
+
+        # Deep Blender config trees (MS-Store) push CuPy's nested headers past
+        # Windows' 260-char MAX_PATH, so install into a shallow per-user root
+        # instead; the active.txt marker stays in the modules runtime root.
+        install_root = _install_target_root(create=True) or root
+        st = context.scene.stflip
+        st.bake_status = "Preparing CUDA GPU installation..."
+        _GPU_INSTALL.clear()
+        _GPU_INSTALL.update({
+            "running": True,
+            "scene": context.scene,
+            "root": root,
+            "install_root": install_root,
+            "candidates": GPU_INSTALL_CANDIDATES,
+            "executable": sys.executable,
+            "cancel_event": threading.Event(),
+            "status": st.bake_status,
+            "outcome": "RUNNING",
+            "install_dir": None,
+            "candidate": None,
+            "preflight": None,
+            "removed_numpy": [],
+            "detail": "",
+            "thread": None,
+        })
+        return True
+
+    def _finish(self, context):
+        state = dict(_GPU_INSTALL)
+        scene = state.get("scene", context.scene)
+        st = scene.stflip
+        try:
+            if self._timer is not None:
+                try:
+                    context.window_manager.event_timer_remove(self._timer)
+                except Exception:  # noqa: S110
+                    pass
+                self._timer = None
+
+            outcome = state.get("outcome")
+            if outcome == "CANCELLED":
+                st.bake_status = "CUDA GPU installation cancelled"
+                self.report({"INFO"}, st.bake_status)
+                return {"CANCELLED"}
+
+            if outcome == "INSTALLED":
+                install_dir = state["install_dir"]
+                candidate = state["candidate"]
+                preflight = state["preflight"]
+                removed_numpy = state["removed_numpy"]
+                _write_active_runtime(install_dir)
+                (install_dir / _INSTALLING_RUNTIME_FILE).unlink(
+                    missing_ok=True)
+                _switch_runtime_path(install_dir)
+                active = current_cuda_diagnostics(force=True)
+                if active["available"]:
+                    cleanup_inactive_cuda_runtimes(install_dir)
+                from . import panels
+                if hasattr(panels, "set_gpu_state"):
+                    panels.set_gpu_state(active)
+                else:
+                    panels.invalidate_gpu_state()
+
+                preserved = (f"; preserved Blender NumPy {np.__version__}"
+                             if removed_numpy else "")
+                device = preflight["device"] or "CUDA device 0"
+                if active["available"]:
+                    device = active["device"] or device
+                    st.bake_status = f"CUDA ready: {device}"
+                    self.report(
+                        {"INFO"},
+                        f"Installed {candidate['requirement']}; CUDA compute "
+                        f"passed on {device}{preserved}",
+                    )
+                else:
+                    # A failed CuPy DLL can remain loaded in a Windows process
+                    # and cannot be unloaded safely.  The clean subprocess
+                    # proved the selected runtime; the marker activates it on
+                    # next launch.
+                    st.bake_status = (
+                        "CUDA installed; restart Blender to activate")
+                    self.report(
+                        {"WARNING"},
+                        f"Installed {candidate['requirement']} and "
+                        f"clean-process compute passed on {device}, but this "
+                        f"Blender still has stale CUDA modules "
+                        f"({active['error']}). Restart Blender{preserved}.",
+                    )
+                return {"FINISHED"}
+
+            detail = state.get("detail") or "No compatible wheel was attempted"
+            message = (
+                "CUDA support installation failed. Update the NVIDIA driver, "
+                "confirm Internet/PyPI access, then retry. " + detail)
+            st.bake_status = message
+            self.report({"ERROR"}, message[-1800:])
+            return {"CANCELLED"}
+        except Exception as exc:
+            message = f"CUDA support activation failed: {exc}"
+            st.bake_status = message
+            self.report({"ERROR"}, message[-1800:])
+            return {"CANCELLED"}
+        finally:
+            _GPU_INSTALL.clear()
+
+    def invoke(self, context, event):
+        try:
+            if not self._setup(context):
+                return {"CANCELLED"}
+        except Exception as exc:
+            self.report({"ERROR"}, f"CUDA GPU setup failed: {exc}")
+            _GPU_INSTALL.clear()
+            return {"CANCELLED"}
+        worker = threading.Thread(
+            target=_gpu_install_worker,
+            args=(_GPU_INSTALL,),
+            name="stflip-gpu-install",
+            daemon=True,
+        )
+        _GPU_INSTALL["thread"] = worker
+        worker.start()
+        wm = context.window_manager
+        self._timer = wm.event_timer_add(0.1, window=context.window)
+        wm.modal_handler_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        try:
+            if not self._setup(context):
+                return {"CANCELLED"}
+            _gpu_install_worker(_GPU_INSTALL)
+        except Exception as exc:
+            _GPU_INSTALL["outcome"] = "FAILED"
+            _GPU_INSTALL["detail"] = str(exc)
+        return self._finish(context)
+
+    def modal(self, context, event):
+        if event.type == "ESC":
+            cancel_event = _GPU_INSTALL.get("cancel_event")
+            if cancel_event is not None:
+                cancel_event.set()
+            scene = _GPU_INSTALL.get("scene", context.scene)
+            scene.stflip.bake_status = "Cancelling CUDA GPU installation..."
+            return {"RUNNING_MODAL"}
+        if event.type != "TIMER":
+            return {"PASS_THROUGH"}
+        scene = _GPU_INSTALL.get("scene", context.scene)
+        status = _GPU_INSTALL.get("status", "")
+        cancel_event = _GPU_INSTALL.get("cancel_event")
+        if (status
+                and (cancel_event is None or not cancel_event.is_set())
+                and scene.stflip.bake_status != status):
+            scene.stflip.bake_status = status
+        thread = _GPU_INSTALL.get("thread")
+        if thread is not None and thread.is_alive():
+            return {"RUNNING_MODAL"}
+        if thread is not None:
+            thread.join()
+        return self._finish(context)
+
+
+def _set_scene_frame_range(scene, start: int, end: int) -> None:
+    """Apply scene frame bounds cleanly even if RNA clamps start <= end."""
+    start_i = int(start)
+    end_i = int(end)
+    if start_i > getattr(scene, "frame_end", start_i):
+        scene.frame_end = end_i
+        scene.frame_start = start_i
+    else:
+        scene.frame_start = start_i
+        scene.frame_end = end_i
 
 
 class STFLIP_OT_export_cache(bpy.types.Operator):
@@ -4525,6 +4775,7 @@ class STFLIP_OT_export_cache(bpy.types.Operator):
 
         filepath = bpy.path.ensure_ext(
             self.filepath, ".abc" if self.file_format == "ALEMBIC" else ".usdc")
+        prev_frame_range = None
         try:
             if self.file_format == "ALEMBIC":
                 bpy.ops.wm.alembic_export(
@@ -4532,6 +4783,10 @@ class STFLIP_OT_export_cache(bpy.types.Operator):
                     selected=True, flatten=False,
                     evaluation_mode="RENDER")
             else:
+                # Blender's usd_export reads the scene frame range instead of
+                # accepting start/end arguments like alembic_export.
+                prev_frame_range = (scene.frame_start, scene.frame_end)
+                _set_scene_frame_range(scene, start, end)
                 bpy.ops.wm.usd_export(
                     filepath=filepath, selected_objects_only=True,
                     export_animation=True)
@@ -4539,6 +4794,8 @@ class STFLIP_OT_export_cache(bpy.types.Operator):
             self.report({"ERROR"}, f"Export failed: {exc}")
             return {"CANCELLED"}
         finally:
+            if prev_frame_range is not None:
+                _set_scene_frame_range(scene, *prev_frame_range)
             for o in targets:
                 if o.name in prev_hidden:
                     o.hide_viewport = prev_hidden[o.name]

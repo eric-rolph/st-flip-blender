@@ -1661,6 +1661,47 @@ def test_checkpoint_restore_is_strict_atomic_and_owns_arrays():
         solver.restore_state(invalid)
 
 
+@pytest.mark.parametrize("bad_vel", (np.nan, np.inf))
+def test_step_frame_rejects_nonfinite_velocity_without_spinning(
+        monkeypatch, bad_vel):
+    p = Params(resolution=(4, 4, 4), dx=0.25, particles_per_cell=1)
+    solver = STFLIPSolver(p, "cpu")
+    mask = np.zeros(p.resolution, dtype=bool)
+    mask[1, 1, 1] = True
+    solver.add_liquid_mask(mask)
+    solver.vel[0, 0] = np.float32(bad_vel)
+
+    monkeypatch.setattr(
+        solver, "_step",
+        lambda *_args, **_kwargs: pytest.fail("_step should not run"),
+    )
+
+    with pytest.raises(RuntimeError, match="non-finite"):
+        solver.step_frame()
+
+
+def test_step_frame_rejects_excessive_capillary_substep_count(monkeypatch):
+    p = Params(
+        resolution=(4, 4, 4),
+        dx=1e-4,
+        frame_dt=1.0 / 24.0,
+        particles_per_cell=1,
+        surface_tension=1e4,
+    )
+    solver = STFLIPSolver(p, "cpu")
+    mask = np.zeros(p.resolution, dtype=bool)
+    mask[1, 1, 1] = True
+    solver.add_liquid_mask(mask)
+
+    monkeypatch.setattr(
+        solver, "_step",
+        lambda *_args, **_kwargs: pytest.fail("_step should not run"),
+    )
+
+    with pytest.raises(RuntimeError, match="safety cap"):
+        solver.step_frame()
+
+
 @pytest.mark.gpu
 def test_gpu_backend_parity():
     cupy = pytest.importorskip("cupy")
@@ -1848,6 +1889,119 @@ def test_shading_attributes_age_source_speed():
     assert attrs["age"].max() <= 3.0 / 24.0 + 1e-4
     # speed equals |velocity|
     assert np.allclose(attrs["speed"], np.linalg.norm(vel, axis=1), atol=1e-5)
+
+
+def test_abrupt_dt_drop_preserves_fluid_mass():
+    """An abrupt dt drop (e.g. a tiny segment_rem before an inflow start)
+    must guard _dt_prev so carried dt_resid particles stay inside w_temporal's
+    (-0.5, 0.5] support instead of depositing zero mass."""
+    n = 12
+    frame_dt = 1.0 / 24.0
+    p = Params(
+        resolution=(n, n, n), dx=1.0 / n, gravity=(0.0, 0.0, 0.0),
+        frame_dt=frame_dt, cfl_target=8.0, particles_per_cell=8,
+        st_enabled=True, adaptive_gamma=False, seed=3,
+    )
+    s = STFLIPSolver(p, "cpu")
+    pool = np.zeros((n, n, n), dtype=bool)
+    pool[:, :, : n // 2] = True
+    s.add_liquid_mask(pool)
+    # Run one full frame at large dt = frame_dt so dt_resid spans [-dt/2, dt/2].
+    stats0 = s.step_frame()
+    assert stats0.dt_values == pytest.approx([frame_dt])
+    assert np.abs(s.be.to_numpy(s.dt_resid)).max() > 0.25 * frame_dt
+
+    # Register an inflow starting 0.001 s before frame end so the second
+    # substep of the frame is a tiny 0.001 s sliver (40x dt drop!).
+    inflow = np.zeros((n, n, n), dtype=bool)
+    inflow[0, 0, -1] = True
+    s.add_inflow(inflow, (0.0, 0.0, 0.0), start_time=s.time + frame_dt - 0.001)
+    stats1 = s.step_frame()
+    assert min(stats1.dt_values) == pytest.approx(0.001, rel=1e-3)
+    # Deposit right after the sliver step must retain full interior phase support
+    # and all interior cells stay active.
+    grids = s._p2g(s._dt_prev)
+    c_phi = s.be.to_numpy(grids["c_phi"])
+    interior_phi = c_phi[2:-2, 2:-2, 1 : n // 2 - 1]
+    assert interior_phi.min() >= 0.5
+    assert float(interior_phi.mean()) > 0.95
+    assert float(s.be.to_numpy(grids["c_m"])[2:-2, 2:-2, 1 : n // 2 - 1].mean()) > 0.9 * s.m0
+
+
+def test_push_out_of_solids_projects_inward_normal_velocity_and_tight_band():
+    """_push_out_of_solids projects out inward relative normal velocity
+    (v_p - u_s).n < 0 for static/moving solids, while _enforce_solid_velocity
+    acts only within the tightened 0.25*dx contact margin."""
+    n = 12
+    dx = 1.0 / n
+    p = Params(resolution=(n, n, n), dx=dx, gravity=(0.0, 0.0, 0.0), seed=0)
+    s = STFLIPSolver(p, "cpu")
+    ax = (np.arange(n, dtype=np.float32) + 0.5) * dx
+    _, _, z = np.meshgrid(ax, ax, ax, indexing="ij")
+    sdf = z - 4.0 * dx
+    sv = np.zeros((n, n, n, 3), dtype=np.float32)
+    sv[:, :, :, 2] = 1.5  # upward moving floor
+    s.set_solid_sdf(sdf.astype(np.float32), solid_vel=sv)
+
+    # Particle penetrating floor (z = 3.8*dx) with slower upward vz = 0.5 < 1.5
+    # has inward relative normal velocity (0.5 - 1.5) < 0 -> projected to 1.5.
+    pos = np.array([[0.5, 0.5, 3.8 * dx], [0.5, 0.5, 3.8 * dx]], dtype=np.float32)
+    vel = np.array([[2.0, 0.0, 0.5], [0.0, 0.0, 3.0]], dtype=np.float32)
+    pos_out, vel_out = s._push_out_of_solids(pos, vel=vel)
+    assert np.all(pos_out[:, 2] >= 4.05 * dx)
+    assert vel_out[0, 0] == pytest.approx(2.0)  # tangential preserved
+    assert vel_out[0, 2] == pytest.approx(1.5, abs=1e-5)  # inward projected
+    assert vel_out[1, 2] == pytest.approx(3.0)  # separating velocity untouched
+
+    # Static solid also projects inward velocity to >= 0.
+    s.set_solid_sdf(sdf.astype(np.float32))
+    pos_s, vel_s = s._push_out_of_solids(
+        np.array([[0.5, 0.5, 3.8 * dx]], dtype=np.float32),
+        vel=np.array([[1.0, 0.0, -2.5]], dtype=np.float32),
+    )
+    assert pos_s[0, 2] >= 4.05 * dx
+    assert vel_s[0, 0] == pytest.approx(1.0)
+    assert vel_s[0, 2] == pytest.approx(0.0, abs=1e-5)
+
+    # Tightened _enforce_solid_velocity band: 0.5*dx untouched, 0.15*dx projected.
+    s.set_solid_sdf(sdf.astype(np.float32), solid_vel=sv)
+    s.pos = np.array([[0.5, 0.5, 4.5 * dx], [0.5, 0.5, 4.15 * dx]], dtype=np.float32)
+    s.vel = np.zeros((2, 3), dtype=np.float32)
+    s._enforce_solid_velocity()
+    v_after = s.be.to_numpy(s.vel)
+    assert v_after[0, 2] == pytest.approx(0.0)
+    assert v_after[1, 2] == pytest.approx(1.5, abs=1e-5)
+
+
+def test_submerged_cut_cell_open_volume_normalization_prevents_fake_air_sinks():
+    """Submerged cut cells with fractional open volume must normalize c_phi
+    by open-volume fraction so they stay active instead of becoming p=0 sinks."""
+    n = 16
+    dx = 1.0 / n
+    p = Params(
+        resolution=(n, n, n), dx=dx, gravity=(0.0, 0.0, -9.81),
+        frame_dt=1.0 / 24.0, cfl_target=4.0, particles_per_cell=8, seed=0,
+    )
+    s = STFLIPSolver(p, "cpu")
+    ax_n = np.arange(n + 1, dtype=np.float32) * dx
+    xn, _, zn = np.meshgrid(ax_n, ax_n, ax_n, indexing="ij")
+    node_sdf = (zn - 0.17 * xn - 3.15 * dx).astype(np.float32)
+    ax_c = (np.arange(n, dtype=np.float32) + 0.5) * dx
+    xc, _, zc = np.meshgrid(ax_c, ax_c, ax_c, indexing="ij")
+    cell_sdf = (zc - 0.17 * xc - 3.15 * dx).astype(np.float32)
+    s.set_solid_sdf(cell_sdf, node_sdf)
+
+    # Fill submerged cells above solid (including partially cut cells where cell_vol > 0).
+    from stflip.apertures import cell_open_fractions_from_node_sdf
+    c_vol = cell_open_fractions_from_node_sdf(node_sdf)
+    s.add_liquid_mask((c_vol > 0.05) & (zc < 0.75))
+    s.pos = s._push_out_of_solids(s.pos)
+    grids = s._p2g(s._dt_prev)
+    c_phi = s.be.to_numpy(grids["c_phi"])
+    _, _, _, solid_c = s._active_face_apertures()
+    submerged_cut = (~solid_c) & (c_vol > 0.05) & (c_vol < 1.0) & (zc < 0.6)
+    assert submerged_cut.any()
+    assert float(c_phi[submerged_cut].min()) >= 0.5
 
 
 def test_shading_attributes_survive_outflow_and_reconcile():

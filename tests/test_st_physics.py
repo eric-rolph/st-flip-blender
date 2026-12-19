@@ -97,7 +97,10 @@ class TestLaplaceJump:
 @pytest.mark.slow
 class TestRayleighOscillation:
     def test_mode2_period_within_30_percent_and_decaying(self):
-        n = 16
+        # Resolve the droplet radius past the phase-smoothing width (7 cells,
+        # matching TestLaplaceJump) so single-phase CSF captures restoring forces
+        # accurately without relying on under-resolved fringe spikes.
+        n = 32
         sigma = 30.0
         radius = 0.22
         omega = math.sqrt(8.0 * sigma / (RHO * radius ** 3))

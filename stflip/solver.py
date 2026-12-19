@@ -49,6 +49,7 @@ _PRESSURE_OUTFLOW_SIDES = (
 )
 
 _TAPS = [(di, dj, dk) for di in (0, 1) for dj in (0, 1) for dk in (0, 1)]
+MAX_FRAME_SUBSTEPS = 10_000
 
 
 def _norm_rows(xp, a):
@@ -75,7 +76,9 @@ def _inv3x3(xp, M):
     c21 = -(a * f - c * d)
     c22 = a * e - b * d
     det = a * c00 + b * c01 + c * c02
-    inv_det = 1.0 / xp.where(xp.abs(det) > 1e-30, det, 1e-30)
+    eps = 1e-30
+    safe_det = xp.where(det < 0.0, xp.minimum(det, -eps), xp.maximum(det, eps))
+    inv_det = 1.0 / safe_det
     out = xp.empty_like(M)
     out[:, 0, 0] = c00 * inv_det
     out[:, 0, 1] = c10 * inv_det
@@ -453,7 +456,9 @@ class STFLIPSolver:
         self._solid_node_sdf = None
         self._sdf_grad = None
         self._solid_faces = None  # apertures + fully-solid cells, built lazily
+        self._solid_cell_volumes = None
         self._solid_exterior_apertures = None
+        self._advect_project_vel = False
         # Cell-centred solid velocity for animated (moving-wall) obstacles;
         # None means every solid is static (u_solid = 0).
         self.solid_vel = None
@@ -590,13 +595,12 @@ class STFLIPSolver:
             "next_particle_id": int(self._next_particle_id),
             "substep_index": int(self._substep_index),
         }
-        if (self.p.gamma_mode != "speed" and self.p.exact_temporal_norm
+        if (self.p.exact_temporal_norm
                 and self._gamma_prev is not None
                 and self._gamma_prev.shape[0] == self.pos.shape[0]):
-            # Surface-mode exact normalization keys on the draw-time gamma,
-            # whose interiorness input no longer exists after the substep;
-            # persist it via the mode-gated optional checkpoint member
-            # reserved in the SAMP-M1 schema bump.
+            # Persist draw-time gamma whenever exact normalization cannot
+            # cleanly recompute it at next P2G (e.g. grid-dependent modes or
+            # post-draw solid-collision velocity projection).
             state["gamma_prev"] = np.array(
                 self.be.to_numpy(self._gamma_prev), dtype=np.float32,
                 order="C", copy=True)
@@ -872,6 +876,7 @@ class STFLIPSolver:
             for axis, extent in enumerate(self.shape)
         )
         self._solid_faces = None  # rebuild on next step
+        self._solid_cell_volumes = None
         self._solid_exterior_apertures = None
         self._pressure_outflow_faces = None
         self._outflow_geometry_stats_cache = None
@@ -1416,11 +1421,11 @@ class STFLIPSolver:
                 # the up-to-3.9-percent phi_st depression on attenuated calm
                 # surfaces.  gamma_p is recomputed from unmodified state; see
                 # the draw-site contract comment.
-                if p.gamma_mode != "speed":
-                    # Surface/deformation gamma was persisted at the draw
-                    # (its grid inputs no longer exist).  Fresh-seeded
-                    # particles that never drew get the full-jitter divisor
-                    # for exactly one substep: bounded in [1, 1024/945],
+                if p.gamma_mode != "speed" or self._gamma_prev is not None:
+                    # Surface/deformation gamma (or speed gamma when post-draw
+                    # solid collisions may modify vel) was persisted at draw.
+                    # Fresh-seeded particles that never drew get the full-jitter
+                    # divisor for exactly one substep: bounded in [1, 1024/945],
                     # self-healing after their first draw.
                     gamma = self._gamma_prev
                     n_now = theta.shape[0]
@@ -1562,6 +1567,45 @@ class STFLIPSolver:
         if not two:
             # Keep the historical free-surface transfer arithmetic isolated:
             # its sampling weights serve as both momentum mass and phase mass.
+            c_vol = self._solid_cell_volume_fractions()
+            if c_vol is not None:
+                alpha_u, alpha_v, alpha_w, solid_c = self._active_face_apertures()
+                vol_floor = xp.float32(0.05)
+                c_scale = xp.maximum(c_vol, vol_floor)
+                grids["c_phi"] = xp.where(
+                    solid_c,
+                    xp.float32(0.0),
+                    xp.minimum(
+                        xp.sqrt(grids["c_m"] / (p.eta_phi * self.m0 * c_scale)),
+                        1.0,
+                    ),
+                )
+                f_vol_u = xp.zeros_like(alpha_u)
+                f_vol_u[0] = c_vol[0]
+                f_vol_u[-1] = c_vol[-1]
+                if nx > 1:
+                    f_vol_u[1:-1] = 0.5 * (c_vol[1:] + c_vol[:-1])
+                f_vol_v = xp.zeros_like(alpha_v)
+                f_vol_v[:, 0] = c_vol[:, 0]
+                f_vol_v[:, -1] = c_vol[:, -1]
+                if ny > 1:
+                    f_vol_v[:, 1:-1] = 0.5 * (c_vol[:, 1:] + c_vol[:, :-1])
+                f_vol_w = xp.zeros_like(alpha_w)
+                f_vol_w[:, :, 0] = c_vol[:, :, 0]
+                f_vol_w[:, :, -1] = c_vol[:, :, -1]
+                if nz > 1:
+                    f_vol_w[:, :, 1:-1] = 0.5 * (
+                        c_vol[:, :, 1:] + c_vol[:, :, :-1])
+                face_cut = {
+                    "u": (alpha_u, xp.maximum(f_vol_u, vol_floor)),
+                    "v": (alpha_v, xp.maximum(f_vol_v, vol_floor)),
+                    "w": (alpha_w, xp.maximum(f_vol_w, vol_floor)),
+                }
+            else:
+                grids["c_phi"] = xp.minimum(
+                    xp.sqrt(grids["c_m"] / (p.eta_phi * self.m0)), 1.0)
+                face_cut = None
+
             for g in ("u", "v", "w"):
                 m = grids[g + "_m"]
                 valid = m > p.eps_m
@@ -1575,10 +1619,19 @@ class STFLIPSolver:
                 grids[g + "_valid"] = valid
                 # Space-time phase field from the weight accumulators (Eq. 13):
                 # phi = C(m / (eta_phi * m0)), C(x) = min(sqrt(x), 1).
-                grids[g + "_phi"] = xp.minimum(
-                    xp.sqrt(m / (p.eta_phi * self.m0)), 1.0)
-            grids["c_phi"] = xp.minimum(
-                xp.sqrt(grids["c_m"] / (p.eta_phi * self.m0)), 1.0)
+                if face_cut is not None:
+                    alpha_f, f_scale = face_cut[g]
+                    grids[g + "_phi"] = xp.where(
+                        alpha_f > 0.0,
+                        xp.minimum(
+                            xp.sqrt(m / (p.eta_phi * self.m0 * f_scale)),
+                            1.0,
+                        ),
+                        xp.float32(0.0),
+                    )
+                else:
+                    grids[g + "_phi"] = xp.minimum(
+                        xp.sqrt(m / (p.eta_phi * self.m0)), 1.0)
         else:
             # Eq. 7: liquid volume support over total volume support. The
             # common liquid-particle normalization cancels in this ratio.
@@ -1661,6 +1714,17 @@ class STFLIPSolver:
         self._solid_exterior_apertures = exterior
         self._solid_faces = (alpha_u, alpha_v, alpha_w, solid_c)
         return self._solid_faces
+
+    def _solid_cell_volume_fractions(self):
+        """Open-volume fractions in [0, 1] for cut cells when node_sdf is set."""
+        if self._solid_node_sdf is None:
+            return None
+        if self._solid_cell_volumes is None:
+            self._solid_cell_volumes = (
+                apertures.cell_open_fractions_from_node_sdf(
+                    self._solid_node_sdf, array_module=self.be.xp)
+            )
+        return self._solid_cell_volumes
 
     def _solid_face_masks(self):
         """Compatibility view of the fully blocked solid faces."""
@@ -1974,7 +2038,7 @@ class STFLIPSolver:
             u_b = u[x0:x1, y0:y1, z0:z1]
             valid_b = valid[x0:x1, y0:y1, z0:z1]
             allowed_b = allowed[x0:x1, y0:y1, z0:z1]
-        for _ in range(layers):
+        for layer in range(layers):
             vf = valid_b.astype(u_b.dtype)
             uf = u_b * vf
             s = xp.zeros_like(u_b)
@@ -1992,7 +2056,7 @@ class STFLIPSolver:
             s[:, :, 1:] += uf[:, :, :-1]
             c[:, :, 1:] += vf[:, :, :-1]
             newly = (~valid_b) & allowed_b & (c > 0)
-            if not bool(newly.any()):
+            if layer % 4 == 0 and not bool(newly.any()):
                 break
             filled = xp.where(newly, s / xp.maximum(c, 1.0), u_b)
             if full:
@@ -2031,59 +2095,60 @@ class STFLIPSolver:
     def _g2p_apic(self, grids, pos, u_new):
         """APIC grid-to-particle (Jiang et al. 2015) on the MAC grid.
 
-        Returns interpolated velocities (== ``u_new``) and the reconstructed
-        affine matrices C.  Per axis a we form B_a = sum_i w_i u_i (x_i - x_p)
-        and D_a = sum_i w_i (x_i - x_p)(x_i - x_p)^T with the same trilinear
-        weights used for interpolation, then set the a-th row of C to
-        D_a^{-1} B_a.  D_a is Tikhonov-regularised so isolated or node-aligned
-        particles stay well-conditioned (no cupy.linalg)."""
+        For trilinear 2-tap weights on a Cartesian grid, the inertia tensor
+        ``D_a`` is strictly diagonal with entries ``f_d (1 - f_d) dx^2``,
+        which cancels ``f_d (1 - f_d)`` in ``B_a`` analytically.  Each row of
+        ``C`` therefore reduces to the exact analytic spatial gradient of the
+        trilinear interpolant without Tikhonov regularisation or matrix
+        inversion, recovering linear velocity fields to float32 precision.
+        """
         xp = self.be.xp
         n = pos.shape[0]
-        gp = pos / self.p.dx
-        reg = self.p.apic_reg * self.p.dx * self.p.dx
+        inv_dx = xp.float32(1.0 / self.p.dx)
+        gp = pos * inv_dx
         C = xp.zeros((n, 3, 3), dtype=xp.float32)
+        if n == 0:
+            return u_new, C
         for axis, gname in enumerate(("u", "v", "w")):
             arr = grids[gname]
             sh = arr.shape
             xi = gp - self._offsets_dev[gname]
             base = xp.floor(xi).astype(xp.int32)
             frac = (xi - base).astype(xp.float32)
-            b = xp.zeros((n, 3), dtype=xp.float32)
-            D = xp.zeros((n, 3, 3), dtype=xp.float32)
-            for (di, dj, dk) in _TAPS:
-                wx = frac[:, 0] * di + (1 - frac[:, 0]) * (1 - di)
-                wy = frac[:, 1] * dj + (1 - frac[:, 1]) * (1 - dj)
-                wz = frac[:, 2] * dk + (1 - frac[:, 2]) * (1 - dk)
-                w = wx * wy * wz
-                ii = xp.clip(base[:, 0] + di, 0, sh[0] - 1)
-                jj = xp.clip(base[:, 1] + dj, 0, sh[1] - 1)
-                kk = xp.clip(base[:, 2] + dk, 0, sh[2] - 1)
-                uval = arr[ii, jj, kk]
-                rx = (di - frac[:, 0]) * self.p.dx
-                ry = (dj - frac[:, 1]) * self.p.dx
-                rz = (dk - frac[:, 2]) * self.p.dx
-                wu = w * uval
-                b[:, 0] += wu * rx
-                b[:, 1] += wu * ry
-                b[:, 2] += wu * rz
-                D[:, 0, 0] += w * rx * rx
-                D[:, 0, 1] += w * rx * ry
-                D[:, 0, 2] += w * rx * rz
-                D[:, 1, 1] += w * ry * ry
-                D[:, 1, 2] += w * ry * rz
-                D[:, 2, 2] += w * rz * rz
-            D[:, 1, 0] = D[:, 0, 1]
-            D[:, 2, 0] = D[:, 0, 2]
-            D[:, 2, 1] = D[:, 1, 2]
-            for d in range(3):
-                D[:, d, d] += reg
-            Dinv = _inv3x3(xp, D)
-            C[:, axis, 0] = (Dinv[:, 0, 0] * b[:, 0] + Dinv[:, 0, 1] * b[:, 1]
-                             + Dinv[:, 0, 2] * b[:, 2])
-            C[:, axis, 1] = (Dinv[:, 1, 0] * b[:, 0] + Dinv[:, 1, 1] * b[:, 1]
-                             + Dinv[:, 1, 2] * b[:, 2])
-            C[:, axis, 2] = (Dinv[:, 2, 0] * b[:, 0] + Dinv[:, 2, 1] * b[:, 1]
-                             + Dinv[:, 2, 2] * b[:, 2])
+            i0 = xp.clip(base[:, 0], 0, sh[0] - 1)
+            i1 = xp.clip(base[:, 0] + 1, 0, sh[0] - 1)
+            j0 = xp.clip(base[:, 1], 0, sh[1] - 1)
+            j1 = xp.clip(base[:, 1] + 1, 0, sh[1] - 1)
+            k0 = xp.clip(base[:, 2], 0, sh[2] - 1)
+            k1 = xp.clip(base[:, 2] + 1, 0, sh[2] - 1)
+            c000 = arr[i0, j0, k0]
+            c001 = arr[i0, j0, k1]
+            c010 = arr[i0, j1, k0]
+            c011 = arr[i0, j1, k1]
+            c100 = arr[i1, j0, k0]
+            c101 = arr[i1, j0, k1]
+            c110 = arr[i1, j1, k0]
+            c111 = arr[i1, j1, k1]
+            fx, fy, fz = frac[:, 0], frac[:, 1], frac[:, 2]
+            omx, omy, omz = 1.0 - fx, 1.0 - fy, 1.0 - fz
+            C[:, axis, 0] = inv_dx * (
+                omy * omz * (c100 - c000)
+                + omy * fz * (c101 - c001)
+                + fy * omz * (c110 - c010)
+                + fy * fz * (c111 - c011)
+            )
+            C[:, axis, 1] = inv_dx * (
+                omx * omz * (c010 - c000)
+                + omx * fz * (c011 - c001)
+                + fx * omz * (c110 - c100)
+                + fx * fz * (c111 - c101)
+            )
+            C[:, axis, 2] = inv_dx * (
+                omx * omy * (c001 - c000)
+                + omx * fy * (c011 - c010)
+                + fx * omy * (c101 - c100)
+                + fx * fy * (c111 - c110)
+            )
         return u_new, C
 
     def _apply_sheeting(self) -> None:
@@ -2126,7 +2191,7 @@ class STFLIPSolver:
         if self.solid_vel is None or self._sdf_grad is None:
             return
         d = self._sample_cells(self.sdf, self.pos)
-        near = d < (1.0 * self.p.dx)
+        near = d < (0.25 * self.p.dx)
         if not self.be.is_gpu and not bool(xp.any(near)):
             return
         gx = self._sample_cells(self._sdf_grad[0], self.pos)
@@ -2162,17 +2227,17 @@ class STFLIPSolver:
 
     # -------------------------------------------------------------- advection
 
-    def _push_out_of_solids(self, pos):
+    def _push_out_of_solids(self, pos, vel=None):
         xp = self.be.xp
         if self._sdf_grad is None:
-            return pos
+            return (pos, vel) if vel is not None else pos
         d = self._sample_cells(self.sdf, pos)
         margin = 0.1 * self.p.dx
         need = d < margin
         # The early-out saves real time on CPU, but on GPU the any() forces
         # a blocking device sync inside every RK substep; compute through.
         if not self.be.is_gpu and not bool(xp.any(need)):
-            return pos
+            return (pos, vel) if vel is not None else pos
         gx = self._sample_cells(self._sdf_grad[0], pos)
         gy = self._sample_cells(self._sdf_grad[1], pos)
         gz = self._sample_cells(self._sdf_grad[2], pos)
@@ -2180,7 +2245,19 @@ class STFLIPSolver:
         norm = _norm_rows(xp, g)[:, None]
         n = g / xp.maximum(norm, 1e-9)
         push = xp.maximum(margin - d, 0.0)[:, None] * n
-        return xp.where(need[:, None], pos + push, pos)
+        pos_out = xp.where(need[:, None], pos + push, pos)
+        if vel is not None:
+            if self.solid_vel is None:
+                vn_s = (vel * n).sum(axis=1)
+            else:
+                us = xp.stack([self._sample_cells(self.solid_vel[..., i], pos)
+                               for i in range(3)], axis=1)
+                vn_s = ((vel - us) * n).sum(axis=1)
+            penetrating = need & (vn_s < 0.0)
+            vel_out = xp.where(
+                penetrating[:, None], vel - vn_s[:, None] * n, vel)
+            return pos_out, vel_out
+        return pos_out
 
     def _clamp_domain(self, pos):
         return self.be.xp.clip(pos, self._clamp_lo, self._clamp_hi)
@@ -2391,6 +2468,10 @@ class STFLIPSolver:
                 return cap / xp.maximum(
                     bound.astype(xp.float64), tiny)
 
+        project_vel = bool(
+            self._advect_project_vel and self.vel.shape[0] == pos.shape[0])
+        vel_cur = self.vel if project_vel else None
+
         if not track_outflows:
             if local_mode:
                 owned = False
@@ -2429,14 +2510,26 @@ class STFLIPSolver:
                     # Push-out and clamp stay full-array (see the global
                     # branch's rationale: the push-out is an iterative
                     # relaxation, not an idempotent projection).
-                    pos = self._clamp_domain(self._push_out_of_solids(pos))
+                    if project_vel:
+                        pos, vel_cur = self._push_out_of_solids(
+                            pos, vel=vel_cur)
+                    else:
+                        pos = self._push_out_of_solids(pos)
+                    pos = self._clamp_domain(pos)
                     owned = True
                 if not owned and pos.shape[0]:
                     # No sub-step ran (every dt_act was exactly zero):
                     # match the global branch, which still applies one
                     # relaxation+clamp pass, and never hand the caller's
                     # array back aliased.
-                    pos = self._clamp_domain(self._push_out_of_solids(pos))
+                    if project_vel:
+                        pos, vel_cur = self._push_out_of_solids(
+                            pos, vel=vel_cur)
+                    else:
+                        pos = self._push_out_of_solids(pos)
+                    pos = self._clamp_domain(pos)
+                if project_vel:
+                    self.vel = vel_cur
                 return pos
             # Active-subset iteration (bit-identical): with jittered
             # per-particle dt_act, sub-step counts span roughly
@@ -2484,8 +2577,14 @@ class STFLIPSolver:
                         pos = pos.copy()
                         owned = True
                     pos[idx] = sub
-                pos = self._clamp_domain(self._push_out_of_solids(pos))
+                if project_vel:
+                    pos, vel_cur = self._push_out_of_solids(pos, vel=vel_cur)
+                else:
+                    pos = self._push_out_of_solids(pos)
+                pos = self._clamp_domain(pos)
                 owned = True
+            if project_vel:
+                self.vel = vel_cur
             return pos
 
         volume_removed = xp.zeros((pos.shape[0],), dtype=bool)
@@ -2524,7 +2623,12 @@ class STFLIPSolver:
                 )
                 volume_removed = volume_removed | hit_volume
                 alive = alive & (~hit_volume)
-            collision_adjusted = self._push_out_of_solids(proposed)
+            if project_vel:
+                collision_adjusted, vel_coll = self._push_out_of_solids(
+                    proposed, vel=vel_cur)
+                vel_cur = xp.where(alive[:, None], vel_coll, vel_cur)
+            else:
+                collision_adjusted = self._push_out_of_solids(proposed)
             if self._has_pressure_outflow:
                 exited = alive & self._pressure_exit_allowed(
                     collision_adjusted, start=pos
@@ -2535,6 +2639,8 @@ class STFLIPSolver:
             pos = xp.where(alive[:, None], constrained, collision_adjusted)
             if local_mode:
                 rem = rem - hmag
+        if project_vel:
+            self.vel = vel_cur
         return pos, volume_removed, pressure_removed
 
     # -------------------------------------------------- sparse active window
@@ -2579,6 +2685,7 @@ class STFLIPSolver:
               slice(lo[2], lo[2] + sub_shape[2]))
         saved = (self.shape, self.size, self.sdf, self._sdf_grad,
                  self.solid_vel, self._solid_faces,
+                 self._solid_cell_volumes,
                  self._solid_exterior_apertures, self._clamp_lo,
                  self._clamp_hi, self._domain_size_dev)
         self.shape = sub_shape
@@ -2589,6 +2696,7 @@ class STFLIPSolver:
         self.solid_vel = (None if self.solid_vel is None
                           else self.solid_vel[sl[0], sl[1], sl[2], :])
         self._solid_faces = None
+        self._solid_cell_volumes = None
         self._solid_exterior_apertures = None
         eps = 1e-3 * self.p.dx
         self._clamp_lo = xp.asarray([eps] * 3, dtype=xp.float32)
@@ -2601,7 +2709,8 @@ class STFLIPSolver:
 
     def _exit_window(self, saved):
         (self.shape, self.size, self.sdf, self._sdf_grad, self.solid_vel,
-         self._solid_faces, self._solid_exterior_apertures, self._clamp_lo,
+         self._solid_faces, self._solid_cell_volumes,
+         self._solid_exterior_apertures, self._clamp_lo,
          self._clamp_hi, self._domain_size_dev) = saved
         self._frame_origin_cells = np.zeros(3, dtype=np.float64)
 
@@ -2820,20 +2929,20 @@ class STFLIPSolver:
         # optional semi-implicit stabilizer so both see the same interface
         # delta function.
         if p.surface_tension > 0.0:
-            _phi_s, st_gx, st_gy, st_gz, st_mag = (
-                surface_tension.smoothed_phase_gradient(
-                    xp, grids["c_phi"], p.dx, p.st_smooth_iters))
-            F = surface_tension.cell_force_from_gradient(
-                xp, st_gx, st_gy, st_gz, st_mag, p.dx, p.surface_tension)
-            fu = xp.zeros_like(grids["u"])
-            fu[1:-1] = 0.5 * (F[1:, :, :, 0] + F[:-1, :, :, 0])
-            fv = xp.zeros_like(grids["v"])
-            fv[:, 1:-1] = 0.5 * (F[:, 1:, :, 1] + F[:, :-1, :, 1])
-            fw = xp.zeros_like(grids["w"])
-            fw[:, :, 1:-1] = 0.5 * (F[:, :, 1:, 2] + F[:, :, :-1, 2])
-            ku = dt * fu * inv_rho_u
-            kv = dt * fv * inv_rho_v
-            kw = dt * fw * inv_rho_w
+            fu, fv, fw, st_mag = surface_tension.mac_face_force(
+                xp, grids["c_phi"], p.dx, p.surface_tension,
+                iters=p.st_smooth_iters, solid_c=solid_c,
+                open_faces=(open_u, open_v, open_w),
+            )
+            if p.two_phase:
+                rho_st_u = rho_st_v = rho_st_w = 0.5 * (p.rho + p.rho_gas)
+            else:
+                rho_st_u = xp.maximum(rho_u, 0.5 * p.rho)
+                rho_st_v = xp.maximum(rho_v, 0.5 * p.rho)
+                rho_st_w = xp.maximum(rho_w, 0.5 * p.rho)
+            ku = dt * fu / rho_st_u
+            kv = dt * fv / rho_st_v
+            kw = dt * fw / rho_st_w
             if p.st_max_dv_cells > 0.0:
                 # Clip the kick so one substep displaces at most
                 # st_max_dv_cells cells; above the Brackbill limit the
@@ -2871,18 +2980,22 @@ class STFLIPSolver:
 
         # Implicit viscosity (Stam-style diffusion): unconditionally stable, so
         # it preserves large time steps for thick fluids.  Fully-blocked solid
-        # faces are no-slip Dirichlet at the solid velocity.
+        # faces are no-slip Dirichlet at the solid velocity; invalid air faces
+        # are gated off (free-surface zero-traction Neumann).
         if p.viscosity > 0.0:
             coef = dt * p.viscosity / (p.dx * p.dx)
             grids["u"] = viscosity.diffuse_component(
                 xp, grids["u"], coef, ~open_u, us_sol,
-                tol=p.visc_tol, max_iter=p.visc_max_iter)
+                tol=p.visc_tol, max_iter=p.visc_max_iter,
+                valid=grids["u_valid"])
             grids["v"] = viscosity.diffuse_component(
                 xp, grids["v"], coef, ~open_v, vs_sol,
-                tol=p.visc_tol, max_iter=p.visc_max_iter)
+                tol=p.visc_tol, max_iter=p.visc_max_iter,
+                valid=grids["v_valid"])
             grids["w"] = viscosity.diffuse_component(
                 xp, grids["w"], coef, ~open_w, ws_sol,
-                tol=p.visc_tol, max_iter=p.visc_max_iter)
+                tol=p.visc_tol, max_iter=p.visc_max_iter,
+                valid=grids["w_valid"])
 
         # No-through on fully blocked faces (u . n = u_solid . n) before the
         # aperture-weighted flux divergence.  A partially open face stores the
@@ -2949,6 +3062,10 @@ class STFLIPSolver:
                     self._gamma_prev = gamma
             else:
                 gamma = self._jitter_gamma(dt)
+                self._gamma_prev = (
+                    gamma
+                    if p.exact_temporal_norm and self._sdf_grad is not None
+                    else None)
             if p.temporal_sampling == "sobol_owen":
                 xi = sampling.temporal_xi(
                     xp, self.particle_id, self._substep_index, p.seed)
@@ -2965,15 +3082,19 @@ class STFLIPSolver:
         self.dt_resid = (dt + self.dt_resid - dt_act).astype(xp.float32)
 
         has_outflows = self._has_volume_outflow or self._has_pressure_outflow
-        if has_outflows and self.pos.shape[0]:
-            advected, volume_removed, pressure_removed = self._advect(
-                grids, self.pos, dt_act, track_outflows=True
-            )
-            self._apply_outflow_filter(
-                advected, volume_removed, pressure_removed, stats
-            )
-        else:
-            self.pos = self._advect(grids, self.pos, dt_act)
+        self._advect_project_vel = True
+        try:
+            if has_outflows and self.pos.shape[0]:
+                advected, volume_removed, pressure_removed = self._advect(
+                    grids, self.pos, dt_act, track_outflows=True
+                )
+                self._apply_outflow_filter(
+                    advected, volume_removed, pressure_removed, stats
+                )
+            else:
+                self.pos = self._advect(grids, self.pos, dt_act)
+        finally:
+            self._advect_project_vel = False
         if p.sheeting > 0.0:
             self._apply_sheeting()
         if getattr(self, "_collect_step_diagnostics", False):
@@ -2983,7 +3104,9 @@ class STFLIPSolver:
             # operands.
             self._capture_step_diagnostics(grids, dt, dt_act, stats)
         self._grids = grids
-        self._dt_prev = dt
+        # Guard _dt_prev against abrupt dt drops so carried dt_resid from a
+        # larger preceding slab remains inside w_temporal's (-0.5, 0.5] support.
+        self._dt_prev = max(dt, dt_prev - dt)
         self._substep_index += 1
         self.time += dt
         if self.age.shape[0] == self.pos.shape[0]:
@@ -3049,20 +3172,20 @@ class STFLIPSolver:
         inv_rho_w = 1.0 / xp.maximum(rho_w, eps_rho)
 
         if p.surface_tension > 0.0:
-            _phi_s, st_gx, st_gy, st_gz, st_mag = (
-                surface_tension.smoothed_phase_gradient(
-                    xp, grids["c_phi"], p.dx, p.st_smooth_iters))
-            F = surface_tension.cell_force_from_gradient(
-                xp, st_gx, st_gy, st_gz, st_mag, p.dx, p.surface_tension)
-            fu = xp.zeros_like(grids["u"])
-            fu[1:-1] = 0.5 * (F[1:, :, :, 0] + F[:-1, :, :, 0])
-            fv = xp.zeros_like(grids["v"])
-            fv[:, 1:-1] = 0.5 * (F[:, 1:, :, 1] + F[:, :-1, :, 1])
-            fw = xp.zeros_like(grids["w"])
-            fw[:, :, 1:-1] = 0.5 * (F[:, :, 1:, 2] + F[:, :, :-1, 2])
-            ku = dt * fu * inv_rho_u
-            kv = dt * fv * inv_rho_v
-            kw = dt * fw * inv_rho_w
+            fu, fv, fw, st_mag = surface_tension.mac_face_force(
+                xp, grids["c_phi"], p.dx, p.surface_tension,
+                iters=p.st_smooth_iters, solid_c=solid_c,
+                open_faces=(open_u, open_v, open_w),
+            )
+            if p.two_phase:
+                rho_st_u = rho_st_v = rho_st_w = 0.5 * (p.rho + p.rho_gas)
+            else:
+                rho_st_u = xp.maximum(rho_u, 0.5 * p.rho)
+                rho_st_v = xp.maximum(rho_v, 0.5 * p.rho)
+                rho_st_w = xp.maximum(rho_w, 0.5 * p.rho)
+            ku = dt * fu / rho_st_u
+            kv = dt * fv / rho_st_v
+            kw = dt * fw / rho_st_w
             if p.st_max_dv_cells > 0.0:
                 dv_max = p.st_max_dv_cells * p.dx / dt
                 ku = xp.clip(ku, -dv_max, dv_max)
@@ -3094,13 +3217,16 @@ class STFLIPSolver:
             coef = dt * p.viscosity / (p.dx * p.dx)
             grids["u"] = viscosity.diffuse_component(
                 xp, grids["u"], coef, ~open_u, us_sol,
-                tol=p.visc_tol, max_iter=p.visc_max_iter)
+                tol=p.visc_tol, max_iter=p.visc_max_iter,
+                valid=grids["u_valid"])
             grids["v"] = viscosity.diffuse_component(
                 xp, grids["v"], coef, ~open_v, vs_sol,
-                tol=p.visc_tol, max_iter=p.visc_max_iter)
+                tol=p.visc_tol, max_iter=p.visc_max_iter,
+                valid=grids["v_valid"])
             grids["w"] = viscosity.diffuse_component(
                 xp, grids["w"], coef, ~open_w, ws_sol,
-                tol=p.visc_tol, max_iter=p.visc_max_iter)
+                tol=p.visc_tol, max_iter=p.visc_max_iter,
+                valid=grids["w_valid"])
 
         grids["u"] = xp.where(open_u, grids["u"], us_sol)
         grids["v"] = xp.where(open_v, grids["v"], vs_sol)
@@ -3174,15 +3300,19 @@ class STFLIPSolver:
         r1 = (dt / 2.0 + self.dt_resid - dt_act1).astype(xp.float32)
         has_outflows = (
             self._has_volume_outflow or self._has_pressure_outflow)
-        if has_outflows and self.pos.shape[0]:
-            advected, volume_removed, pressure_removed = self._advect(
-                grids, self.pos, dt_act1, track_outflows=True)
-            keep = ~(volume_removed | pressure_removed)
-            self._apply_outflow_filter(
-                advected, volume_removed, pressure_removed, stats)
-            r1 = r1[keep]
-        else:
-            self.pos = self._advect(grids, self.pos, dt_act1)
+        self._advect_project_vel = True
+        try:
+            if has_outflows and self.pos.shape[0]:
+                advected, volume_removed, pressure_removed = self._advect(
+                    grids, self.pos, dt_act1, track_outflows=True)
+                keep = ~(volume_removed | pressure_removed)
+                self._apply_outflow_filter(
+                    advected, volume_removed, pressure_removed, stats)
+                r1 = r1[keep]
+            else:
+                self.pos = self._advect(grids, self.pos, dt_act1)
+        finally:
+            self._advect_project_vel = False
 
         # (8) Instantaneous second P2G (wt = 1) + its FLIP baseline.
         grids2 = self._p2g(dt, force_instantaneous=True)
@@ -3261,6 +3391,10 @@ class STFLIPSolver:
                     self._gamma_prev = gamma
             else:
                 gamma = self._jitter_gamma(dt)
+                self._gamma_prev = (
+                    gamma
+                    if p.exact_temporal_norm and self._sdf_grad is not None
+                    else None)
             if p.temporal_sampling == "sobol_owen":
                 xi = sampling.temporal_xi(
                     xp, self.particle_id, self._substep_index, p.seed)
@@ -3277,19 +3411,23 @@ class STFLIPSolver:
         self.dt_resid = (dt / 2.0 + r1 - dt_act2).astype(xp.float32)
 
         # (12) Second half-advection through grids2; commit.
-        if has_outflows and self.pos.shape[0]:
-            advected, volume_removed, pressure_removed = self._advect(
-                grids2, self.pos, dt_act2, track_outflows=True)
-            self._apply_outflow_filter(
-                advected, volume_removed, pressure_removed, stats)
-        else:
-            self.pos = self._advect(grids2, self.pos, dt_act2)
+        self._advect_project_vel = True
+        try:
+            if has_outflows and self.pos.shape[0]:
+                advected, volume_removed, pressure_removed = self._advect(
+                    grids2, self.pos, dt_act2, track_outflows=True)
+                self._apply_outflow_filter(
+                    advected, volume_removed, pressure_removed, stats)
+            else:
+                self.pos = self._advect(grids2, self.pos, dt_act2)
+        finally:
+            self._advect_project_vel = False
         if p.sheeting > 0.0:
             self._apply_sheeting()
         if getattr(self, "_collect_step_diagnostics", False):
             self._capture_step_diagnostics(grids2, dt, dt_act2, stats)
         self._grids = grids2
-        self._dt_prev = dt
+        self._dt_prev = max(dt, dt_prev - dt)
         self._substep_index += 1
         self.time += dt
         if self.age.shape[0] == self.pos.shape[0]:
@@ -3348,6 +3486,9 @@ class STFLIPSolver:
         t_rem = p.frame_dt
         vmax = (float(xp.max(_norm_rows(xp, self.vel)))
                 if self.pos.shape[0] else 0.0)
+        if not math.isfinite(vmax):
+            raise RuntimeError(
+                f"particle velocities became non-finite (vmax={vmax})")
         while t_rem > 1e-9 * p.frame_dt:
             if self.pos.shape[0] == 0:
                 # An emitter can become active between output-frame
@@ -3362,6 +3503,10 @@ class STFLIPSolver:
                     self._seed_inflows()
                     if self.pos.shape[0]:
                         vmax = float(xp.max(_norm_rows(xp, self.vel)))
+                        if not math.isfinite(vmax):
+                            raise RuntimeError(
+                                "inflow particle velocities became non-finite "
+                                f"(vmax={vmax})")
                     continue
                 # No state remains to evolve. Advancing the clock directly
                 # avoids an otherwise catastrophic empty O(grid) projection
@@ -3390,6 +3535,17 @@ class STFLIPSolver:
                 dt = min(dt, p.st_clamp_scale * math.sqrt(
                     rho_sum * p.dx ** 3
                     / (4.0 * math.pi * p.surface_tension)))
+            if not math.isfinite(dt) or dt <= 0.0:
+                raise RuntimeError(
+                    f"substep size became invalid ({dt}); check "
+                    "surface_tension, dx, and particle velocities")
+            planned_substeps = math.ceil(segment_rem / dt)
+            if stats.steps + planned_substeps > MAX_FRAME_SUBSTEPS:
+                raise RuntimeError(
+                    f"frame substep count ({stats.steps + planned_substeps}) "
+                    f"exceeds safety cap ({MAX_FRAME_SUBSTEPS}); reduce "
+                    "surface_tension, increase dx, or check for exploding "
+                    "velocities")
             if getattr(self, "_collect_step_diagnostics", False):
                 # ERR signal 6: when the capillary clamp set dt, a CFL-side
                 # guard is inert by construction -- record which regime the
@@ -3397,11 +3553,14 @@ class STFLIPSolver:
                 stats.capillary_clamped_steps.append(
                     bool(dt < dt_before_capillary))
             # Subdivide the remaining frame time into even parts (Alg. 1 l.7).
-            dt = segment_rem / math.ceil(segment_rem / dt)
+            dt = segment_rem / planned_substeps
             stats.particle_cfl_estimated_values.append(vmax * dt / p.dx)
             self._step(dt, stats)
             vmax = (float(xp.max(_norm_rows(xp, self.vel)))
                     if self.pos.shape[0] else 0.0)
+            if not math.isfinite(vmax):
+                raise RuntimeError(
+                    f"particle velocities became non-finite (vmax={vmax})")
             stats.particle_cfl_actual_values.append(vmax * dt / p.dx)
             stats.steps += 1
             stats.dt_values.append(dt)
@@ -3416,6 +3575,10 @@ class STFLIPSolver:
                     # Newly emitted particles may be faster than the particles
                     # used for the post-step CFL measurement above.
                     vmax = float(xp.max(_norm_rows(xp, self.vel)))
+                    if not math.isfinite(vmax):
+                        raise RuntimeError(
+                            "inflow particle velocities became non-finite "
+                            f"(vmax={vmax})")
         stats.n_particles = int(self.pos.shape[0])
         stats.max_speed = vmax
         return stats

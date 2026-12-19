@@ -14,12 +14,14 @@ rather than an assembled matrix.  No ``cupy.linalg``/cuBLAS is used (the CuPy
 Windows wheels do not bundle it): only elementwise ops, strided slicing, and
 plain reductions, so the same code runs on CPU (NumPy) and GPU (CuPy).
 
-Coarsening is geometric by a factor of two per axis and is applied only while
-every grid dimension is even and at least ``2 * min_size``; otherwise the
-hierarchy stops (semi-coarsening is intentionally not attempted).  A coarse face
-coefficient is the mean of the four fine face coefficients on the shared coarse
-boundary plane divided by four, which for a constant coefficient reproduces the
-exact ``beta / H**2`` rediscretization on the coarse spacing ``H = 2 h``.
+Coarsening is geometric by a factor of two per axis while ``(n + 1) // 2 >=
+min_size`` along every axis; odd extents are padded on the high side by one
+inactive (``solvable = False``, ``k = 0``) cell so arbitrary cropped boxes and
+non-power-of-two grids receive full V-cycle hierarchies without falling back to
+Jacobi.  Coarse face conductances are strictly gated to fine faces where *both*
+adjacent fine cells are solvable (never short-circuiting 1-cell air gaps), and
+wet-to-dry/exterior Dirichlet conductances are accumulated into per-level
+``diag_extra`` so free-surface anchors stay intact across coarsening.
 
 The V-cycle is only ever a *preconditioner*: the outer CG in :func:`solve`
 checks the true residual, so the returned pressure is correct to ``tol``
@@ -74,13 +76,20 @@ def _coarsen_mask(xp, solvable, ncx, ncy, ncz):
 
 def _restrict(xp, r, ncx, ncy, ncz):
     """Full-weighting restriction: mean of the eight fine children per cell."""
+    nx, ny, nz = r.shape
+    fx, fy, fz = 2 * ncx, 2 * ncy, 2 * ncz
+    if (nx, ny, nz) != (fx, fy, fz):
+        padded = xp.zeros((fx, fy, fz), dtype=r.dtype)
+        padded[:nx, :ny, :nz] = r
+        r = padded
     blocks = r.reshape(ncx, 2, ncy, 2, ncz, 2)
     return blocks.sum(axis=(1, 3, 5)) / 8.0
 
 
 def _prolong(xp, e, nfx, nfy, nfz):
     """Piecewise-constant prolongation: copy each coarse value to 8 children."""
-    out = xp.empty((nfx, nfy, nfz), dtype=e.dtype)
+    ncx, ncy, ncz = e.shape
+    out = xp.empty((2 * ncx, 2 * ncy, 2 * ncz), dtype=e.dtype)
     out[0::2, 0::2, 0::2] = e
     out[1::2, 0::2, 0::2] = e
     out[0::2, 1::2, 0::2] = e
@@ -89,85 +98,120 @@ def _prolong(xp, e, nfx, nfy, nfz):
     out[1::2, 0::2, 1::2] = e
     out[0::2, 1::2, 1::2] = e
     out[1::2, 1::2, 1::2] = e
+    if (nfx, nfy, nfz) != out.shape:
+        return out[:nfx, :nfy, :nfz]
     return out
 
 
 class _Level:
-    __slots__ = ("inv_diag", "kx", "ky", "kz", "shape", "solvable")
+    __slots__ = (
+        "diag_extra", "inv_diag", "kx", "ky", "kz", "shape", "solvable",
+    )
 
-    def __init__(self, xp, kx, ky, kz, solvable):
+    def __init__(self, xp, kx, ky, kz, solvable, diag_extra=None):
         self.kx = kx
         self.ky = ky
         self.kz = kz
-        self.solvable = solvable
+        self.diag_extra = diag_extra
         diag = pressure.diagonal(xp, kx, ky, kz, solvable)
+        if diag_extra is not None:
+            diag = diag + diag_extra * solvable
         self.solvable = solvable & (diag > 0.0)
         self.inv_diag = xp.where(
             self.solvable, 1.0 / xp.maximum(diag, 1e-30), 0.0)
         self.shape = solvable.shape
 
 
+def _apply_level(xp, level, p):
+    ap = pressure.apply_laplacian(
+        xp, p, level.kx, level.ky, level.kz, level.solvable)
+    if level.diag_extra is not None:
+        ap = ap + level.diag_extra * p * level.solvable
+    return ap
+
+
 def build_hierarchy(xp, kx, ky, kz, solvable, *, min_size=4, max_levels=8):
     """Build coarse levels by factor-two geometric coarsening.
 
-    Returns a list ``[fine, ..., coarsest]``.  Coarsening stops when a further
-    level would be smaller than ``min_size`` on any axis, when a dimension is
-    odd (only full coarsening is supported), or at ``max_levels``.
+    Returns a list ``[fine, ..., coarsest]``.  Odd dimensions are padded by one
+    inactive (``solvable = False``, ``k = 0``) cell on the high side during
+    coarsening so arbitrary cropped boxes receive full V-cycle hierarchies.
+    Coarsening stops when ``(n + 1) // 2 < min_size`` along any axis or at
+    ``max_levels``.
     """
     levels = [_Level(xp, kx, ky, kz, solvable)]
     while len(levels) < max_levels:
-        nx, ny, nz = levels[-1].shape
-        if (nx % 2 or ny % 2 or nz % 2
-                or nx // 2 < min_size or ny // 2 < min_size
-                or nz // 2 < min_size):
-            break
-        ncx, ncy, ncz = nx // 2, ny // 2, nz // 2
         top = levels[-1]
-        ckx = _coarsen_faces(xp, top.kx, 0, ncx, ncy, ncz)
-        cky = _coarsen_faces(xp, top.ky, 1, ncx, ncy, ncz)
-        ckz = _coarsen_faces(xp, top.kz, 2, ncx, ncy, ncz)
-        cmask = _coarsen_mask(xp, top.solvable, ncx, ncy, ncz)
-        # Faces that touch an inactive coarse cell carry no conductance, which
-        # keeps the coarse operator consistent with the coarse mask.
-        ckx = ckx * _face_gate(xp, cmask, 0)
-        cky = cky * _face_gate(xp, cmask, 1)
-        ckz = ckz * _face_gate(xp, cmask, 2)
-        levels.append(_Level(xp, ckx, cky, ckz, cmask))
+        nx, ny, nz = top.shape
+        ncx, ncy, ncz = (nx + 1) // 2, (ny + 1) // 2, (nz + 1) // 2
+        if ncx < min_size or ncy < min_size or ncz < min_size:
+            break
+
+        # Total fine diagonal before gating wet-to-wet interior faces.
+        d_full = pressure.diagonal(
+            xp, top.kx, top.ky, top.kz, top.solvable)
+        if top.diag_extra is not None:
+            d_full = d_full + top.diag_extra * top.solvable
+
+        # Gate interior conductances strictly to faces where BOTH adjacent
+        # fine cells are solvable, never short-circuiting 1-cell air gaps.
+        ikx = xp.zeros_like(top.kx)
+        iky = xp.zeros_like(top.ky)
+        ikz = xp.zeros_like(top.kz)
+        ikx[1:-1, :, :] = (
+            top.kx[1:-1, :, :] * (top.solvable[1:, :, :] & top.solvable[:-1, :, :]))
+        iky[:, 1:-1, :] = (
+            top.ky[:, 1:-1, :] * (top.solvable[:, 1:, :] & top.solvable[:, :-1, :]))
+        ikz[:, :, 1:-1] = (
+            top.kz[:, :, 1:-1] * (top.solvable[:, :, 1:] & top.solvable[:, :, :-1]))
+
+        # Fine wet-to-dry and exterior Dirichlet conductances move to the
+        # coarse level's diagonal so free-surface anchors survive coarsening.
+        d_ww = (
+            ikx[1:, :, :] + ikx[:-1, :, :]
+            + iky[:, 1:, :] + iky[:, :-1, :]
+            + ikz[:, :, 1:] + ikz[:, :, :-1]
+        ) * top.solvable
+        d_dir = xp.maximum(d_full - d_ww, 0.0) * top.solvable
+        solv_p = top.solvable
+
+        fx, fy, fz = 2 * ncx, 2 * ncy, 2 * ncz
+        if (nx, ny, nz) != (fx, fy, fz):
+            ikx_p = xp.zeros((fx + 1, fy, fz), dtype=ikx.dtype)
+            ikx_p[:nx + 1, :ny, :nz] = ikx
+            iky_p = xp.zeros((fx, fy + 1, fz), dtype=iky.dtype)
+            iky_p[:nx, :ny + 1, :nz] = iky
+            ikz_p = xp.zeros((fx, fy, fz + 1), dtype=ikz.dtype)
+            ikz_p[:nx, :ny, :nz + 1] = ikz
+            solv_pad = xp.zeros((fx, fy, fz), dtype=bool)
+            solv_pad[:nx, :ny, :nz] = solv_p
+            d_dir_p = xp.zeros((fx, fy, fz), dtype=d_dir.dtype)
+            d_dir_p[:nx, :ny, :nz] = d_dir
+            ikx, iky, ikz, solv_p, d_dir = (
+                ikx_p, iky_p, ikz_p, solv_pad, d_dir_p)
+
+        ckx = _coarsen_faces(xp, ikx, 0, ncx, ncy, ncz)
+        cky = _coarsen_faces(xp, iky, 1, ncx, ncy, ncz)
+        ckz = _coarsen_faces(xp, ikz, 2, ncx, ncy, ncz)
+        cmask = _coarsen_mask(xp, solv_p, ncx, ncy, ncz)
+        cdiag_extra = _restrict(xp, d_dir, ncx, ncy, ncz)
+        levels.append(
+            _Level(xp, ckx, cky, ckz, cmask, diag_extra=cdiag_extra))
     return levels
-
-
-def _face_gate(xp, mask, axis):
-    """1.0 on interior faces between two active cells, else 0.0 (exterior faces
-    keep the single-cell activity so Dirichlet p=0 contacts survive coarsening).
-    """
-    m = mask.astype(xp.float32)
-    if axis == 0:
-        nx, ny, nz = mask.shape
-        gate = xp.zeros((nx + 1, ny, nz), dtype=xp.float32)
-        gate[1:-1, :, :] = m[1:, :, :] * m[:-1, :, :]
-        gate[0, :, :] = m[0, :, :]
-        gate[-1, :, :] = m[-1, :, :]
-        return gate
-    if axis == 1:
-        nx, ny, nz = mask.shape
-        gate = xp.zeros((nx, ny + 1, nz), dtype=xp.float32)
-        gate[:, 1:-1, :] = m[:, 1:, :] * m[:, :-1, :]
-        gate[:, 0, :] = m[:, 0, :]
-        gate[:, -1, :] = m[:, -1, :]
-        return gate
-    nx, ny, nz = mask.shape
-    gate = xp.zeros((nx, ny, nz + 1), dtype=xp.float32)
-    gate[:, :, 1:-1] = m[:, :, 1:] * m[:, :, :-1]
-    gate[:, :, 0] = m[:, :, 0]
-    gate[:, :, -1] = m[:, :, -1]
-    return gate
 
 
 def _smooth(xp, level, p, rhs, sweeps, omega):
     """Damped-Jacobi smoothing: p <- p + omega D^-1 (rhs - A p) on active cells."""
-    for _ in range(sweeps):
-        ap = pressure.apply_laplacian(xp, p, level.kx, level.ky, level.kz,
-                                      level.solvable)
+    if p is None:
+        if sweeps <= 0:
+            return xp.zeros_like(rhs)
+        # Sweep 0 from zero initial guess skips apply_laplacian(0) == 0.
+        p = omega * level.inv_diag * rhs
+        start = 1
+    else:
+        start = 0
+    for _ in range(start, sweeps):
+        ap = _apply_level(xp, level, p)
         p = p + omega * level.inv_diag * (rhs - ap)
     return p
 
@@ -179,11 +223,10 @@ def vcycle(xp, levels, rhs, *, index=0, nu_pre=2, nu_post=2, nu_coarse=20,
     if index == len(levels) - 1:
         # Coarsest grid: a handful of extra smoothing sweeps stands in for an
         # exact solve.  Approximate is fine for a preconditioner.
-        return _smooth(xp, level, xp.zeros_like(rhs), rhs, nu_coarse, omega)
+        return _smooth(xp, level, None, rhs, nu_coarse, omega)
 
-    p = _smooth(xp, level, xp.zeros_like(rhs), rhs, nu_pre, omega)
-    residual = rhs - pressure.apply_laplacian(
-        xp, p, level.kx, level.ky, level.kz, level.solvable)
+    p = _smooth(xp, level, None, rhs, nu_pre, omega)
+    residual = rhs - _apply_level(xp, level, p)
     residual = residual * level.solvable
 
     ncx, ncy, ncz = levels[index + 1].shape
@@ -234,6 +277,35 @@ def solve(xp, rhs, kx, ky, kz, liquid, tol=1e-4, max_iter=400, check_every=8,
         nu_pre=nu_pre, nu_post=nu_post, nu_coarse=nu_coarse, omega=omega)
 
 
+def _coarse_has_unreached(xp, level):
+    """Cheaply detect disconnected closed components on the coarsest level."""
+    if not bool(level.solvable.any()):
+        return False
+    reached = (
+        (level.diag_extra > 0.0) & level.solvable
+        if level.diag_extra is not None
+        else pressure._has_dirichlet_contact(
+            xp, level.kx, level.ky, level.kz, level.solvable)
+    )
+    if not bool(reached.any()):
+        return True
+    ex = (level.kx[1:-1, :, :] > 0.0) & level.solvable[1:, :, :] & level.solvable[:-1, :, :]
+    ey = (level.ky[:, 1:-1, :] > 0.0) & level.solvable[:, 1:, :] & level.solvable[:, :-1, :]
+    ez = (level.kz[:, :, 1:-1] > 0.0) & level.solvable[:, :, 1:] & level.solvable[:, :, :-1]
+    while True:
+        nxt = reached.copy()
+        nxt[1:, :, :] |= ex & reached[:-1, :, :]
+        nxt[:-1, :, :] |= ex & reached[1:, :, :]
+        nxt[:, 1:, :] |= ey & reached[:, :-1, :]
+        nxt[:, :-1, :] |= ey & reached[:, 1:, :]
+        nxt[:, :, 1:] |= ez & reached[:, :, :-1]
+        nxt[:, :, :-1] |= ez & reached[:, :, 1:]
+        if bool(xp.all(nxt == reached)):
+            break
+        reached = nxt
+    return bool((level.solvable & (~reached)).any())
+
+
 def _solve_core(xp, rhs, kx, ky, kz, liquid, tol=1e-4, max_iter=400,
                 check_every=8, *, min_size=4, max_levels=8, nu_pre=2,
                 nu_post=2, nu_coarse=20, omega=0.8):
@@ -241,12 +313,8 @@ def _solve_core(xp, rhs, kx, ky, kz, liquid, tol=1e-4, max_iter=400,
     diag = pressure.diagonal(xp, kx, ky, kz, liquid)
     solvable = liquid & (diag > 0.0)
     rhs = rhs * solvable
-
-    p = xp.zeros_like(rhs)
-    r = rhs.copy()
-    b_norm = math.sqrt(float((r * r).sum()))
-    if b_norm < 1e-30:
-        return p, 0, 0.0
+    rhs, has_dirichlet = pressure._prepare_closed_rhs(
+        xp, rhs, kx, ky, kz, solvable)
 
     levels = build_hierarchy(
         xp, kx, ky, kz, solvable, min_size=min_size, max_levels=max_levels)
@@ -258,32 +326,56 @@ def _solve_core(xp, rhs, kx, ky, kz, liquid, tol=1e-4, max_iter=400,
             xp, rhs, kx, ky, kz, liquid, tol=tol, max_iter=max_iter,
             check_every=check_every)
 
+    already_projected = False
+    if bool(has_dirichlet.any()) and _coarse_has_unreached(xp, levels[-1]):
+        rhs, already_projected = pressure._project_closed_components(
+            xp, rhs, kx, ky, kz, solvable, has_dirichlet)
+
     def precondition(vec):
         return vcycle(xp, levels, vec * solvable, nu_pre=nu_pre,
                       nu_post=nu_post, nu_coarse=nu_coarse, omega=omega)
 
-    z = precondition(r)
-    s = z.copy()
-    sigma = (z * r).sum()
+    def _run_mg_cg(rhs_vec):
+        p = xp.zeros_like(rhs_vec)
+        r = rhs_vec.copy()
+        b_norm = math.sqrt(float((r * r).sum(dtype=xp.float64)))
+        if b_norm < 1e-30:
+            return p, 0, 0.0
 
-    rel = 1.0
-    it = 0
-    for it in range(1, max_iter + 1):
-        As = pressure.apply_laplacian(xp, s, kx, ky, kz, solvable)
-        sAs = (s * As).sum()
-        ok = xp.abs(sAs) > 1e-30
-        alpha = xp.where(ok, sigma / xp.where(ok, sAs, 1.0), 0.0)
-        p = p + alpha * s
-        r = r - alpha * As
         z = precondition(r)
-        sigma_new = (z * r).sum()
-        ok = xp.abs(sigma) > 1e-30
-        beta = xp.where(ok, sigma_new / xp.where(ok, sigma, 1.0), 0.0)
-        sigma = sigma_new
-        s = z + beta * s
-        if it % check_every == 0 or it == max_iter:
-            rel = math.sqrt(float((r * r).sum())) / b_norm
-            if rel <= tol or not math.isfinite(rel):
-                break
+        s = z.copy()
+        sigma = (z * r).sum(dtype=xp.float64)
 
-    return p * solvable, it, rel
+        rel = 1.0
+        it = 0
+        for it in range(1, max_iter + 1):
+            As = pressure.apply_laplacian(xp, s, kx, ky, kz, solvable)
+            sAs = (s * As).sum(dtype=xp.float64)
+            ok = sAs > 1e-30
+            alpha = xp.where(
+                ok, sigma / xp.where(ok, sAs, 1.0), 0.0).astype(p.dtype)
+            p = p + alpha * s
+            r = r - alpha * As
+            if it % check_every == 0 or it == max_iter:
+                rel = math.sqrt(float((r * r).sum(dtype=xp.float64))) / b_norm
+                if rel <= tol or not math.isfinite(rel):
+                    break
+            z = precondition(r)
+            sigma_new = (z * r).sum(dtype=xp.float64)
+            ok = xp.abs(sigma) > 1e-30
+            beta = xp.where(
+                ok, sigma_new / xp.where(ok, sigma, 1.0), 0.0).astype(z.dtype)
+            sigma = sigma_new
+            s = z + beta * s
+
+        return p * solvable, it, rel
+
+    p, it, rel = _run_mg_cg(rhs)
+    if (not already_projected
+            and (not math.isfinite(rel) or rel > tol)
+            and bool(solvable.any())):
+        proj_rhs, changed = pressure._project_closed_components(
+            xp, rhs, kx, ky, kz, solvable, has_dirichlet)
+        if changed:
+            p, it, rel = _run_mg_cg(proj_rhs)
+    return p, it, rel
