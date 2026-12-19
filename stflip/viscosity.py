@@ -48,8 +48,23 @@ def _neighbor_count(xp, shape):
     return c
 
 
+class ViscositySolveError(RuntimeError):
+    """Implicit viscosity solve failed with a non-finite residual."""
+
+    def __init__(self, iterations, rel_residual, tolerance):
+        self.iterations = int(iterations)
+        self.rel_residual = float(rel_residual)
+        self.tolerance = float(tolerance)
+        message = (
+            "viscosity solve produced a non-finite relative residual "
+            f"after {self.iterations} iterations: "
+            f"{self.rel_residual:.6g}"
+        )
+        super().__init__(message)
+
+
 def diffuse_component(xp, u, coef, fixed, fixed_value, tol=1e-5,
-                      max_iter=200):
+                      max_iter=200, check_every=8):
     """Solve (I - coef*L) x = u on the free faces of one MAC component.
 
     ``coef = dt * nu / dx^2``.  ``fixed`` is a boolean array of Dirichlet faces
@@ -58,6 +73,9 @@ def diffuse_component(xp, u, coef, fixed, fixed_value, tol=1e-5,
     """
     if coef <= 0.0:
         return u
+    if isinstance(check_every, bool) or int(check_every) < 1:
+        raise ValueError("check_every must be a positive integer")
+    check_every = int(check_every)
     free = ~fixed
     # Initial guess pins the Dirichlet faces at the solid velocity so their
     # contribution enters the free-face equations through the first residual.
@@ -72,22 +90,30 @@ def diffuse_component(xp, u, coef, fixed, fixed_value, tol=1e-5,
     diag = 1.0 + coef * _neighbor_count(xp, u.shape)
     inv_diag = xp.where(free, 1.0 / diag, 0.0)
 
-    r = xp.where(free, b - A(x), 0.0)
     b_norm = math.sqrt(float((b * b).sum()))
+    if not math.isfinite(b_norm):
+        raise ViscositySolveError(0, float("nan"), tol)
     if b_norm < 1e-30:
+        if not bool(xp.all(xp.isfinite(x))):
+            raise ViscositySolveError(0, float("nan"), tol)
         return x
+    r = xp.where(free, b - A(x), 0.0)
     z = inv_diag * r
     s = z.copy()
     sigma = (z * r).sum()
-    for _ in range(1, max_iter + 1):
+    for it in range(1, max_iter + 1):
         As = A(s)
         sAs = (s * As).sum()
         ok = xp.abs(sAs) > 1e-30
         alpha = xp.where(ok, sigma / xp.where(ok, sAs, 1.0), 0.0)
         x = x + alpha * s
         r = r - alpha * As
-        if math.sqrt(float((r * r).sum())) / b_norm <= tol:
-            break
+        if it % check_every == 0 or it == max_iter:
+            rel = math.sqrt(float((r * r).sum())) / b_norm
+            if not math.isfinite(rel):
+                raise ViscositySolveError(it, rel, tol)
+            if rel <= tol:
+                break
         z = inv_diag * r
         sigma_new = (z * r).sum()
         ok = xp.abs(sigma) > 1e-30

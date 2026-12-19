@@ -24,6 +24,22 @@ def test_inv3x3_matches_numpy():
     assert np.allclose(inv, ref, atol=1e-3)
 
 
+def test_inv3x3_preserves_sign_on_tiny_negative_determinants():
+    M = np.zeros((4, 3, 3), dtype=np.float32)
+    M[0] = np.diag([-1e-31, 1.0, 1.0])
+    M[1] = np.diag([-1e-11, 1e-11, 1e-11])
+    M[2] = np.diag([1e-31, 1.0, 1.0])
+    M[3] = np.zeros((3, 3), dtype=np.float32)
+
+    inv = _inv3x3(np, M)
+
+    assert np.all(np.isfinite(inv))
+    assert inv[0, 0, 0] == np.float32(-1e30)
+    assert np.isclose(inv[1, 0, 0], np.float32(-1e8), rtol=1e-5)
+    assert inv[2, 0, 0] == np.float32(1e30)
+    assert np.array_equal(inv[3], np.zeros((3, 3), dtype=np.float32))
+
+
 def test_apic_recovers_linear_velocity_gradient():
     """C_p must reconstruct the velocity gradient of a linear field exactly:
     for u(x) = A x + b the affine matrix equals A (this is APIC's defining

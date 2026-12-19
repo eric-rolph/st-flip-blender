@@ -1661,6 +1661,47 @@ def test_checkpoint_restore_is_strict_atomic_and_owns_arrays():
         solver.restore_state(invalid)
 
 
+@pytest.mark.parametrize("bad_vel", (np.nan, np.inf))
+def test_step_frame_rejects_nonfinite_velocity_without_spinning(
+        monkeypatch, bad_vel):
+    p = Params(resolution=(4, 4, 4), dx=0.25, particles_per_cell=1)
+    solver = STFLIPSolver(p, "cpu")
+    mask = np.zeros(p.resolution, dtype=bool)
+    mask[1, 1, 1] = True
+    solver.add_liquid_mask(mask)
+    solver.vel[0, 0] = np.float32(bad_vel)
+
+    monkeypatch.setattr(
+        solver, "_step",
+        lambda *_args, **_kwargs: pytest.fail("_step should not run"),
+    )
+
+    with pytest.raises(RuntimeError, match="non-finite"):
+        solver.step_frame()
+
+
+def test_step_frame_rejects_excessive_capillary_substep_count(monkeypatch):
+    p = Params(
+        resolution=(4, 4, 4),
+        dx=1e-4,
+        frame_dt=1.0 / 24.0,
+        particles_per_cell=1,
+        surface_tension=1e4,
+    )
+    solver = STFLIPSolver(p, "cpu")
+    mask = np.zeros(p.resolution, dtype=bool)
+    mask[1, 1, 1] = True
+    solver.add_liquid_mask(mask)
+
+    monkeypatch.setattr(
+        solver, "_step",
+        lambda *_args, **_kwargs: pytest.fail("_step should not run"),
+    )
+
+    with pytest.raises(RuntimeError, match="safety cap"):
+        solver.step_frame()
+
+
 @pytest.mark.gpu
 def test_gpu_backend_parity():
     cupy = pytest.importorskip("cupy")

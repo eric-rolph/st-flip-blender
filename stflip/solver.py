@@ -49,6 +49,7 @@ _PRESSURE_OUTFLOW_SIDES = (
 )
 
 _TAPS = [(di, dj, dk) for di in (0, 1) for dj in (0, 1) for dk in (0, 1)]
+MAX_FRAME_SUBSTEPS = 10_000
 
 
 def _norm_rows(xp, a):
@@ -75,7 +76,9 @@ def _inv3x3(xp, M):
     c21 = -(a * f - c * d)
     c22 = a * e - b * d
     det = a * c00 + b * c01 + c * c02
-    inv_det = 1.0 / xp.where(xp.abs(det) > 1e-30, det, 1e-30)
+    eps = 1e-30
+    safe_det = xp.where(det < 0.0, xp.minimum(det, -eps), xp.maximum(det, eps))
+    inv_det = 1.0 / safe_det
     out = xp.empty_like(M)
     out[:, 0, 0] = c00 * inv_det
     out[:, 0, 1] = c10 * inv_det
@@ -3348,6 +3351,9 @@ class STFLIPSolver:
         t_rem = p.frame_dt
         vmax = (float(xp.max(_norm_rows(xp, self.vel)))
                 if self.pos.shape[0] else 0.0)
+        if not math.isfinite(vmax):
+            raise RuntimeError(
+                f"particle velocities became non-finite (vmax={vmax})")
         while t_rem > 1e-9 * p.frame_dt:
             if self.pos.shape[0] == 0:
                 # An emitter can become active between output-frame
@@ -3362,6 +3368,10 @@ class STFLIPSolver:
                     self._seed_inflows()
                     if self.pos.shape[0]:
                         vmax = float(xp.max(_norm_rows(xp, self.vel)))
+                        if not math.isfinite(vmax):
+                            raise RuntimeError(
+                                "inflow particle velocities became non-finite "
+                                f"(vmax={vmax})")
                     continue
                 # No state remains to evolve. Advancing the clock directly
                 # avoids an otherwise catastrophic empty O(grid) projection
@@ -3390,6 +3400,17 @@ class STFLIPSolver:
                 dt = min(dt, p.st_clamp_scale * math.sqrt(
                     rho_sum * p.dx ** 3
                     / (4.0 * math.pi * p.surface_tension)))
+            if not math.isfinite(dt) or dt <= 0.0:
+                raise RuntimeError(
+                    f"substep size became invalid ({dt}); check "
+                    "surface_tension, dx, and particle velocities")
+            planned_substeps = math.ceil(segment_rem / dt)
+            if stats.steps + planned_substeps > MAX_FRAME_SUBSTEPS:
+                raise RuntimeError(
+                    f"frame substep count ({stats.steps + planned_substeps}) "
+                    f"exceeds safety cap ({MAX_FRAME_SUBSTEPS}); reduce "
+                    "surface_tension, increase dx, or check for exploding "
+                    "velocities")
             if getattr(self, "_collect_step_diagnostics", False):
                 # ERR signal 6: when the capillary clamp set dt, a CFL-side
                 # guard is inert by construction -- record which regime the
@@ -3397,11 +3418,14 @@ class STFLIPSolver:
                 stats.capillary_clamped_steps.append(
                     bool(dt < dt_before_capillary))
             # Subdivide the remaining frame time into even parts (Alg. 1 l.7).
-            dt = segment_rem / math.ceil(segment_rem / dt)
+            dt = segment_rem / planned_substeps
             stats.particle_cfl_estimated_values.append(vmax * dt / p.dx)
             self._step(dt, stats)
             vmax = (float(xp.max(_norm_rows(xp, self.vel)))
                     if self.pos.shape[0] else 0.0)
+            if not math.isfinite(vmax):
+                raise RuntimeError(
+                    f"particle velocities became non-finite (vmax={vmax})")
             stats.particle_cfl_actual_values.append(vmax * dt / p.dx)
             stats.steps += 1
             stats.dt_values.append(dt)
@@ -3416,6 +3440,10 @@ class STFLIPSolver:
                     # Newly emitted particles may be faster than the particles
                     # used for the post-step CFL measurement above.
                     vmax = float(xp.max(_norm_rows(xp, self.vel)))
+                    if not math.isfinite(vmax):
+                        raise RuntimeError(
+                            "inflow particle velocities became non-finite "
+                            f"(vmax={vmax})")
         stats.n_particles = int(self.pos.shape[0])
         stats.max_speed = vmax
         return stats

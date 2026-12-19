@@ -12,6 +12,7 @@ scatter-add (np.add.at vs cupyx.scatter_add) and host transfer.
 from __future__ import annotations
 
 import os
+import threading
 
 import numpy as np
 
@@ -20,6 +21,7 @@ import numpy as np
 # import time, so it must be set before `import cupy` anywhere.
 os.environ.setdefault("CUPY_COMPILE_WITH_PTX", "1")
 
+_CUDA_DIAGNOSTICS_LOCK = threading.Lock()
 _CUDA_DIAGNOSTICS_CACHE: tuple[bool, str] | None = None
 
 
@@ -60,105 +62,106 @@ def cuda_diagnostics(force: bool = False) -> tuple[bool, str]:
     synchronization.  ``force=True`` reruns it after an installation change.
     """
     global _CUDA_DIAGNOSTICS_CACHE
-    if _CUDA_DIAGNOSTICS_CACHE is not None and not force:
-        return _CUDA_DIAGNOSTICS_CACHE
+    with _CUDA_DIAGNOSTICS_LOCK:
+        if _CUDA_DIAGNOSTICS_CACHE is not None and not force:
+            return _CUDA_DIAGNOSTICS_CACHE
 
-    try:
-        import cupy
-    except Exception as exc:
-        result = _cuda_failure(
-            "CuPy import", exc,
-            "Install the CuPy wheel matching Blender's Python and CUDA "
-            "versions (for CUDA 13, use cupy-cuda13x).",
-        )
+        try:
+            import cupy
+        except Exception as exc:
+            result = _cuda_failure(
+                "CuPy import", exc,
+                "Install the CuPy wheel matching Blender's Python and CUDA "
+                "versions (for CUDA 13, use cupy-cuda13x).",
+            )
+            _CUDA_DIAGNOSTICS_CACHE = result
+            return result
+
+        try:
+            count = int(cupy.cuda.runtime.getDeviceCount())
+        except Exception as exc:
+            result = _cuda_failure(
+                "device discovery", exc,
+                "Verify that the NVIDIA driver is installed and visible to this "
+                "process, then restart Blender.",
+            )
+            _CUDA_DIAGNOSTICS_CACHE = result
+            return result
+        if count < 1:
+            result = _cuda_failure(
+                "device discovery", "no CUDA devices reported",
+                "Verify that an NVIDIA GPU and current NVIDIA driver are installed.",
+            )
+            _CUDA_DIAGNOSTICS_CACHE = result
+            return result
+
+        try:
+            values = cupy.asarray([1.0, 2.0, 3.0, 4.0], dtype=cupy.float32)
+        except Exception as exc:
+            result = _cuda_failure(
+                "allocation", exc,
+                "Check available GPU memory and CuPy/CUDA runtime compatibility.",
+            )
+            _CUDA_DIAGNOSTICS_CACHE = result
+            return result
+
+        try:
+            reduced = (values * values + 1.0).sum()
+        except Exception as exc:
+            result = _cuda_failure(
+                "elementwise kernel/reduction", exc,
+                "Install a CuPy wheel compatible with the NVIDIA driver and GPU "
+                "architecture; restart Blender after changing it.",
+            )
+            _CUDA_DIAGNOSTICS_CACHE = result
+            return result
+
+        try:
+            scatter_target = cupy.zeros((3,), dtype=cupy.float32)
+            scatter_indices = cupy.asarray([0, 1, 1, 2], dtype=cupy.int32)
+            scatter_values = cupy.asarray(
+                [1.0, 2.0, 3.0, 4.0], dtype=cupy.float32)
+            _scatter_add_for(cupy)(scatter_target, scatter_indices, scatter_values)
+        except Exception as exc:
+            result = _cuda_failure(
+                "duplicate-index scatter", exc,
+                "Upgrade CuPy or reinstall the wheel matching the active CUDA "
+                "runtime.",
+            )
+            _CUDA_DIAGNOSTICS_CACHE = result
+            return result
+
+        try:
+            cupy.cuda.get_current_stream().synchronize()
+        except Exception as exc:
+            result = _cuda_failure(
+                "stream synchronization", exc,
+                "Check the NVIDIA driver log and restart Blender before retrying.",
+            )
+            _CUDA_DIAGNOSTICS_CACHE = result
+            return result
+
+        try:
+            reduced_host = float(np.asarray(cupy.asnumpy(reduced)).item())
+            scatter_host = np.asarray(cupy.asnumpy(scatter_target))
+            if not np.isclose(reduced_host, 34.0, rtol=1e-6, atol=1e-6):
+                raise RuntimeError(f"reduction returned {reduced_host}, expected 34")
+            if not np.allclose(scatter_host, [1.0, 5.0, 4.0],
+                               rtol=1e-6, atol=1e-6):
+                raise RuntimeError(
+                    f"scatter returned {scatter_host.tolist()}, expected [1, 5, 4]")
+        except Exception as exc:
+            result = _cuda_failure(
+                "result validation", exc,
+                "The CUDA runtime produced incorrect results; reinstall CuPy and "
+                "update the NVIDIA driver.",
+            )
+            _CUDA_DIAGNOSTICS_CACHE = result
+            return result
+
+        result = True, f"CUDA preflight passed on {_device_name(cupy)}"
         _CUDA_DIAGNOSTICS_CACHE = result
         return result
-
-    try:
-        count = int(cupy.cuda.runtime.getDeviceCount())
-    except Exception as exc:
-        result = _cuda_failure(
-            "device discovery", exc,
-            "Verify that the NVIDIA driver is installed and visible to this "
-            "process, then restart Blender.",
-        )
-        _CUDA_DIAGNOSTICS_CACHE = result
-        return result
-    if count < 1:
-        result = _cuda_failure(
-            "device discovery", "no CUDA devices reported",
-            "Verify that an NVIDIA GPU and current NVIDIA driver are installed.",
-        )
-        _CUDA_DIAGNOSTICS_CACHE = result
-        return result
-
-    try:
-        values = cupy.asarray([1.0, 2.0, 3.0, 4.0], dtype=cupy.float32)
-    except Exception as exc:
-        result = _cuda_failure(
-            "allocation", exc,
-            "Check available GPU memory and CuPy/CUDA runtime compatibility.",
-        )
-        _CUDA_DIAGNOSTICS_CACHE = result
-        return result
-
-    try:
-        reduced = (values * values + 1.0).sum()
-    except Exception as exc:
-        result = _cuda_failure(
-            "elementwise kernel/reduction", exc,
-            "Install a CuPy wheel compatible with the NVIDIA driver and GPU "
-            "architecture; restart Blender after changing it.",
-        )
-        _CUDA_DIAGNOSTICS_CACHE = result
-        return result
-
-    try:
-        scatter_target = cupy.zeros((3,), dtype=cupy.float32)
-        scatter_indices = cupy.asarray([0, 1, 1, 2], dtype=cupy.int32)
-        scatter_values = cupy.asarray(
-            [1.0, 2.0, 3.0, 4.0], dtype=cupy.float32)
-        _scatter_add_for(cupy)(scatter_target, scatter_indices, scatter_values)
-    except Exception as exc:
-        result = _cuda_failure(
-            "duplicate-index scatter", exc,
-            "Upgrade CuPy or reinstall the wheel matching the active CUDA "
-            "runtime.",
-        )
-        _CUDA_DIAGNOSTICS_CACHE = result
-        return result
-
-    try:
-        cupy.cuda.get_current_stream().synchronize()
-    except Exception as exc:
-        result = _cuda_failure(
-            "stream synchronization", exc,
-            "Check the NVIDIA driver log and restart Blender before retrying.",
-        )
-        _CUDA_DIAGNOSTICS_CACHE = result
-        return result
-
-    try:
-        reduced_host = float(np.asarray(cupy.asnumpy(reduced)).item())
-        scatter_host = np.asarray(cupy.asnumpy(scatter_target))
-        if not np.isclose(reduced_host, 34.0, rtol=1e-6, atol=1e-6):
-            raise RuntimeError(f"reduction returned {reduced_host}, expected 34")
-        if not np.allclose(scatter_host, [1.0, 5.0, 4.0],
-                           rtol=1e-6, atol=1e-6):
-            raise RuntimeError(
-                f"scatter returned {scatter_host.tolist()}, expected [1, 5, 4]")
-    except Exception as exc:
-        result = _cuda_failure(
-            "result validation", exc,
-            "The CUDA runtime produced incorrect results; reinstall CuPy and "
-            "update the NVIDIA driver.",
-        )
-        _CUDA_DIAGNOSTICS_CACHE = result
-        return result
-
-    result = True, f"CUDA preflight passed on {_device_name(cupy)}"
-    _CUDA_DIAGNOSTICS_CACHE = result
-    return result
 
 
 class Backend:

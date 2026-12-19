@@ -1,24 +1,122 @@
 """ST-FLIP sidebar UI (3D Viewport > N-panel > ST-FLIP)."""
 
+import threading
+
 import bpy
 
+from . import operators
 from .operators import current_cuda_diagnostics, surface_rebuild_running
 
-# Checking CUDA means importing CuPy; doing that inside draw() would stall
-# the UI (first import takes seconds) and re-run per redraw. Cache it.
+# Checking CUDA means importing CuPy and JIT-compiling test kernels; doing
+# that synchronously inside draw() stalls Blender's UI thread for seconds.
+# Probe in a background daemon thread and redraw VIEW_3D when complete.
+_GPU_STATE_LOCK = threading.Lock()
 _GPU_STATE = None
+_GPU_PROBE_THREAD = None
+_GPU_PROBE_GENERATION = 0
 
 
-def gpu_state():
-    global _GPU_STATE
-    if _GPU_STATE is None:
-        _GPU_STATE = current_cuda_diagnostics()
-    return _GPU_STATE
+def _probing_gpu_state() -> dict:
+    return {
+        "available": False,
+        "device": "",
+        "free_bytes": None,
+        "total_bytes": None,
+        "error": "",
+        "probing": True,
+    }
 
 
-def invalidate_gpu_state():
-    global _GPU_STATE
-    _GPU_STATE = None
+def _normalize_gpu_state(state: dict) -> dict:
+    return {
+        "available": bool(state.get("available", False)),
+        "device": str(state.get("device", "") or ""),
+        "free_bytes": state.get("free_bytes"),
+        "total_bytes": state.get("total_bytes"),
+        "error": str(state.get("error", "") or ""),
+        "probing": False,
+    }
+
+
+def _tag_view3d_redraw():
+    wm = getattr(getattr(bpy, "context", None), "window_manager", None)
+    if wm is None:
+        return
+    for window in getattr(wm, "windows", ()):
+        screen = getattr(window, "screen", None)
+        if screen is None:
+            continue
+        for area in getattr(screen, "areas", ()):
+            if getattr(area, "type", None) == "VIEW_3D":
+                area.tag_redraw()
+
+
+def _schedule_redraw() -> None:
+    timers = getattr(getattr(bpy, "app", None), "timers", None)
+    if timers is not None and hasattr(timers, "register"):
+        try:
+            timers.register(_tag_view3d_redraw, first_interval=0.0)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            # Headless/test environments may lack an active timer loop.
+            return
+
+
+def _run_gpu_probe(generation: int) -> None:
+    global _GPU_STATE, _GPU_PROBE_THREAD
+    try:
+        normalized = _normalize_gpu_state(current_cuda_diagnostics())
+    except Exception as exc:
+        normalized = {
+            "available": False,
+            "device": "",
+            "free_bytes": None,
+            "total_bytes": None,
+            "error": f"{type(exc).__name__}: {exc}",
+            "probing": False,
+        }
+    updated = False
+    with _GPU_STATE_LOCK:
+        if generation == _GPU_PROBE_GENERATION:
+            _GPU_STATE = normalized
+            _GPU_PROBE_THREAD = None
+            updated = True
+    if updated:
+        _schedule_redraw()
+
+
+def gpu_state() -> dict:
+    global _GPU_PROBE_THREAD
+    with _GPU_STATE_LOCK:
+        if _GPU_STATE is not None:
+            return _GPU_STATE
+        generation = _GPU_PROBE_GENERATION
+        if _GPU_PROBE_THREAD is None or not _GPU_PROBE_THREAD.is_alive():
+            thread = threading.Thread(
+                target=_run_gpu_probe,
+                args=(generation,),
+                name="stflip-gpu-probe",
+                daemon=True,
+            )
+            _GPU_PROBE_THREAD = thread
+            thread.start()
+    return _probing_gpu_state()
+
+
+def set_gpu_state(state: dict) -> None:
+    global _GPU_STATE, _GPU_PROBE_THREAD, _GPU_PROBE_GENERATION
+    normalized = _normalize_gpu_state(state)
+    with _GPU_STATE_LOCK:
+        _GPU_PROBE_GENERATION += 1
+        _GPU_PROBE_THREAD = None
+        _GPU_STATE = normalized
+
+
+def invalidate_gpu_state() -> None:
+    global _GPU_STATE, _GPU_PROBE_THREAD, _GPU_PROBE_GENERATION
+    with _GPU_STATE_LOCK:
+        _GPU_PROBE_GENERATION += 1
+        _GPU_PROBE_THREAD = None
+        _GPU_STATE = None
 
 
 class STFLIP_PT_main(bpy.types.Panel):
@@ -247,23 +345,30 @@ class STFLIP_PT_solver(bpy.types.Panel):
 
         layout.separator()
         layout.prop(st, "backend")
-        state = gpu_state()
-        if state["available"]:
-            layout.label(text=f"GPU: {state['device']}", icon="CHECKMARK")
-            if state["free_bytes"] and state["total_bytes"]:
-                gib = 1024 ** 3
-                layout.label(
-                    text=(f"VRAM: {state['free_bytes'] / gib:.1f} / "
-                          f"{state['total_bytes'] / gib:.1f} GiB free"),
-                )
+        installing_gpu = bool(
+            getattr(operators, "gpu_install_running", lambda: False)())
+        if installing_gpu:
+            layout.label(text="Installing CUDA support...", icon="INFO")
         else:
-            layout.label(text="CUDA compute unavailable", icon="INFO")
-            if state["error"]:
-                detail = " ".join(state["error"].split())
-                if len(detail) > 90:
-                    detail = detail[:87] + "..."
-                layout.label(text=detail, icon="ERROR")
-            layout.operator("stflip.install_gpu", icon="IMPORT")
+            state = gpu_state()
+            if state.get("probing"):
+                layout.label(text="Checking CUDA compute...", icon="INFO")
+            elif state["available"]:
+                layout.label(text=f"GPU: {state['device']}", icon="CHECKMARK")
+                if state["free_bytes"] and state["total_bytes"]:
+                    gib = 1024 ** 3
+                    layout.label(
+                        text=(f"VRAM: {state['free_bytes'] / gib:.1f} / "
+                              f"{state['total_bytes'] / gib:.1f} GiB free"),
+                    )
+            else:
+                layout.label(text="CUDA compute unavailable", icon="INFO")
+                if state["error"]:
+                    detail = " ".join(state["error"].split())
+                    if len(detail) > 90:
+                        detail = detail[:87] + "..."
+                    layout.label(text=detail, icon="ERROR")
+                layout.operator("stflip.install_gpu", icon="IMPORT")
         layout.prop(st, "cache_dir")
 
 
@@ -452,5 +557,6 @@ def register():
 
 
 def unregister():
+    invalidate_gpu_state()
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

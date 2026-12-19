@@ -976,3 +976,299 @@ def test_surface_activation_write_failure_is_caught_and_cleans_state(
     assert "activation failed: disk full" in settings.bake_status
     assert reports[-1][0] == {"ERROR"}
     assert operators._SURFACE_BAKE == {}
+
+
+def test_rebuild_and_refresh_surface_configs_match_bake_calm_iterations(
+        monkeypatch, tmp_path):
+    operators = _load_operators(monkeypatch, tmp_path)
+    calm = 14
+    expected_config = operators.paper_surface_config(
+        0.25, 30, 0.0, "cpu", calm_iterations=calm)
+    expected_fingerprint = operators.paper_surface_fingerprint(expected_config)
+
+    metadata = {
+        "dx": 0.25,
+        "origin": [0.0, 0.0, 0.0],
+        "frame_start": 1,
+        "frame_end_baked": 2,
+        "settings": {"grid_dims": [16, 16, 16], "particles_per_cell": 4},
+        "surface_reconstruction": {
+            "config": expected_config,
+            "fingerprint": expected_fingerprint,
+        },
+    }
+    settings = types.SimpleNamespace(
+        create_surface=True,
+        surface_method="PAPER_MCF",
+        backend="cpu",
+        paper_mcf_iterations=30,
+        paper_calm_smoothing_iterations=calm,
+        paper_mesh_adaptivity=0.0,
+        paper_max_reconstruction_voxels=262_144,
+        particle_object=types.SimpleNamespace(type="MESH"),
+        surface_object=types.SimpleNamespace(
+            hide_render=False, hide_viewport=False, modifiers={}),
+        bake_status="",
+    )
+    scene = types.SimpleNamespace(
+        stflip=settings, frame_start=1, frame_current=2)
+    context = types.SimpleNamespace(scene=scene)
+    monkeypatch.setattr(
+        operators.cache, "read_meta", lambda _path: metadata, raising=False)
+    monkeypatch.setattr(
+        operators.cache, "committed_frames", lambda _path, _meta: [1, 2],
+        raising=False,
+    )
+    monkeypatch.setattr(
+        operators.cache, "read_frame",
+        lambda _path, _frame: (
+            np.zeros((1, 3), dtype=np.float32),
+            np.zeros((1, 3), dtype=np.float32),
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        operators.cache, "read_frame_attributes", lambda _path, _frame: {},
+        raising=False,
+    )
+    monkeypatch.setattr(
+        operators.cache, "read_surface",
+        lambda *_args, **_kwargs: (
+            np.zeros((0, 3), dtype=np.float32),
+            np.empty((0, 3), dtype=np.int32),
+            np.empty((0, 4), dtype=np.int32),
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        operators.handlers, "scene_cache_ownership",
+        lambda _scene, _meta=None: "owned", raising=False,
+    )
+    monkeypatch.setattr(
+        operators.handlers, "reconcile_scene_cache", lambda _scene: True,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        operators.mesher, "ensure_paper_surface_object",
+        lambda *_args, **_kwargs: settings.surface_object, raising=False,
+    )
+    monkeypatch.setattr(
+        operators, "resolve_cache_dir", lambda _scene: str(tmp_path))
+    monkeypatch.setattr(
+        operators, "get_backend",
+        lambda name: types.SimpleNamespace(name=name),
+    )
+
+    rebuild = operators.STFLIP_OT_rebuild_paper_surfaces()
+    assert rebuild._setup(context) is True
+    assert operators._SURFACE_BAKE["config"] == expected_config
+    assert operators._SURFACE_BAKE["fingerprint"] == expected_fingerprint
+    operators._SURFACE_BAKE.clear()
+
+    refresh = operators.STFLIP_OT_refresh_surface()
+    reports = []
+    refresh.report = lambda level, msg: reports.append((level, msg))
+    assert refresh.execute(context) == {"FINISHED"}
+    assert reports[-1][0] == {"INFO"}
+
+    settings.paper_calm_smoothing_iterations = calm + 1
+    assert refresh.execute(context) == {"CANCELLED"}
+    assert "not cached" in reports[-1][1]
+
+
+def _make_usd_export_scene(operators, monkeypatch, tmp_path, *,
+                           scene_start, scene_end, baked_start, baked_end,
+                           enforce_ordered_bounds=False):
+    class FakeScene:
+        def __init__(self, start, end):
+            self._start = start
+            self._end = end
+            self.objects = []
+            self.stflip = None
+
+        @property
+        def frame_start(self):
+            return self._start
+
+        @frame_start.setter
+        def frame_start(self, value):
+            if enforce_ordered_bounds and value > self._end:
+                self._start = self._end
+            else:
+                self._start = value
+
+        @property
+        def frame_end(self):
+            return self._end
+
+        @frame_end.setter
+        def frame_end(self, value):
+            if enforce_ordered_bounds and value < self._start:
+                self._end = self._start
+            else:
+                self._end = value
+
+    class FakeObject:
+        def __init__(self, name):
+            self.name = name
+            self.hide_viewport = True
+            self.selected = False
+
+        def select_get(self):
+            return self.selected
+
+        def select_set(self, value):
+            self.selected = bool(value)
+
+    surface_obj = FakeObject("STFLIP Liquid Surface")
+    other_obj = FakeObject("Cube")
+    other_obj.select_set(True)
+    scene = FakeScene(scene_start, scene_end)
+    scene.objects = [surface_obj, other_obj]
+    scene.stflip = types.SimpleNamespace(
+        surface_object=surface_obj,
+        particle_object=None,
+        whitewater_object=None,
+    )
+    view_layer = types.SimpleNamespace(
+        objects=types.SimpleNamespace(active=other_obj))
+    context = types.SimpleNamespace(scene=scene, view_layer=view_layer)
+    meta = {"frame_start": baked_start, "frame_end_baked": baked_end}
+    monkeypatch.setattr(
+        operators.cache, "read_meta", lambda _path: meta, raising=False)
+    monkeypatch.setattr(
+        operators, "resolve_cache_dir", lambda _scene: str(tmp_path))
+    monkeypatch.setattr(
+        operators.bpy, "data",
+        types.SimpleNamespace(objects={surface_obj.name: surface_obj,
+                                       other_obj.name: other_obj}),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        operators.bpy, "path",
+        types.SimpleNamespace(
+            ensure_ext=lambda fp, ext: fp if fp.endswith(ext) else fp + ext),
+        raising=False,
+    )
+    return scene, context, surface_obj, other_obj
+
+
+def test_usd_export_scopes_baked_frame_range_and_restores(
+        monkeypatch, tmp_path):
+    operators = _load_operators(monkeypatch, tmp_path)
+    scene, context, surface_obj, other_obj = _make_usd_export_scene(
+        operators, monkeypatch, tmp_path,
+        scene_start=1, scene_end=10, baked_start=20, baked_end=35,
+        enforce_ordered_bounds=True,
+    )
+    observed = {}
+
+    def fake_usd_export(**kwargs):
+        observed["kwargs"] = kwargs
+        observed["range"] = (scene.frame_start, scene.frame_end)
+
+    monkeypatch.setattr(
+        operators.bpy, "ops",
+        types.SimpleNamespace(
+            wm=types.SimpleNamespace(usd_export=fake_usd_export)),
+        raising=False,
+    )
+    op = operators.STFLIP_OT_export_cache()
+    op.filepath = str(tmp_path / "fluid.usdc")
+    op.file_format = "USD"
+    op.include_particles = False
+    op.include_whitewater = False
+    reports = []
+    op.report = lambda level, msg: reports.append((level, msg))
+
+    assert op.execute(context) == {"FINISHED"}
+    assert observed["range"] == (20, 35)
+    assert scene.frame_start == 1
+    assert scene.frame_end == 10
+    assert surface_obj.hide_viewport is True
+    assert other_obj.select_get() is True
+    assert context.view_layer.objects.active is other_obj
+    assert "frames 20-35" in reports[-1][1]
+
+
+def test_usd_export_restores_frame_range_on_failure(monkeypatch, tmp_path):
+    operators = _load_operators(monkeypatch, tmp_path)
+    scene, context, surface_obj, other_obj = _make_usd_export_scene(
+        operators, monkeypatch, tmp_path,
+        scene_start=50, scene_end=250, baked_start=1, baked_end=24,
+        enforce_ordered_bounds=True,
+    )
+
+    def failing_usd_export(**_kwargs):
+        assert (scene.frame_start, scene.frame_end) == (1, 24)
+        raise RuntimeError("usd exporter failed")
+
+    monkeypatch.setattr(
+        operators.bpy, "ops",
+        types.SimpleNamespace(
+            wm=types.SimpleNamespace(usd_export=failing_usd_export)),
+        raising=False,
+    )
+    op = operators.STFLIP_OT_export_cache()
+    op.filepath = str(tmp_path / "fluid")
+    op.file_format = "USD"
+    op.include_particles = False
+    op.include_whitewater = False
+    reports = []
+    op.report = lambda level, msg: reports.append((level, msg))
+
+    assert op.execute(context) == {"CANCELLED"}
+    assert (scene.frame_start, scene.frame_end) == (50, 250)
+    assert surface_obj.hide_viewport is True
+    assert other_obj.select_get() is True
+    assert reports[-1][0] == {"ERROR"}
+
+
+def test_install_gpu_modal_runs_nonblocking_and_supports_cancel(
+        monkeypatch, tmp_path):
+    import threading
+    import time
+
+    operators = _load_operators(monkeypatch, tmp_path)
+    started = threading.Event()
+    timers_removed = []
+
+    def fake_subprocess(cmd, *, env=None, timeout=1800.0, cancel_event=None):
+        started.set()
+        assert cancel_event is not None
+        assert cancel_event.wait(timeout=2.0)
+        return 1, "", "", True
+
+    monkeypatch.setattr(
+        operators, "_run_subprocess_cancellable", fake_subprocess)
+    settings = types.SimpleNamespace(bake_status="")
+    scene = types.SimpleNamespace(stflip=settings)
+    wm = types.SimpleNamespace(
+        event_timer_add=lambda step, window=None: ("timer", step),
+        event_timer_remove=lambda timer: timers_removed.append(timer),
+        modal_handler_add=lambda _op: None,
+    )
+    context = types.SimpleNamespace(
+        scene=scene, window_manager=wm, window=object())
+    op = operators.STFLIP_OT_install_gpu()
+    reports = []
+    op.report = lambda level, msg: reports.append((level, msg))
+
+    t0 = time.monotonic()
+    assert op.invoke(context, types.SimpleNamespace()) == {"RUNNING_MODAL"}
+    assert time.monotonic() - t0 < 0.25
+    assert operators.gpu_install_running() is True
+    assert started.wait(timeout=1.0)
+
+    assert op.modal(context, types.SimpleNamespace(type="ESC")) == {
+        "RUNNING_MODAL"}
+    thread = operators._GPU_INSTALL["thread"]
+    thread.join(timeout=2.0)
+    assert not thread.is_alive()
+
+    assert op.modal(context, types.SimpleNamespace(type="TIMER")) == {
+        "CANCELLED"}
+    assert operators.gpu_install_running() is False
+    assert timers_removed == [("timer", 0.1)]
+    assert "cancelled" in settings.bake_status.lower()
+    assert reports[-1][0] == {"INFO"}

@@ -18,13 +18,13 @@ The module is bpy-free and array-module agnostic (NumPy or CuPy).
 
 from __future__ import annotations
 
-# Separable binomial [1 4 6 4 1]/16 stencil: one pass is a cubic B-spline
-# smoothing step; repeated passes widen the effective interface support.
-_B = (1.0, 4.0, 6.0, 4.0, 16.0)
-
 
 def _smooth1(xp, a, axis):
-    """One [1 4 6 4]/16 binomial pass along ``axis`` with clamped edges."""
+    """One [1 4 6 4 1]/16 binomial pass along ``axis`` with clamped edges.
+
+    Separable binomial smoothing approximates a cubic B-spline step; repeated
+    passes widen the effective interface support.
+    """
     s = 6.0 * a
     s = s + 4.0 * (_shift(xp, a, axis, +1) + _shift(xp, a, axis, -1))
     s = s + 1.0 * (_shift(xp, a, axis, +2) + _shift(xp, a, axis, -2))

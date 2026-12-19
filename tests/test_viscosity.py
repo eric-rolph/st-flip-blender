@@ -1,6 +1,7 @@
 """Implicit viscosity (Stam-style diffusion)."""
 
 import numpy as np
+import pytest
 
 from stflip import Params, STFLIPSolver
 from stflip import viscosity as V
@@ -75,3 +76,64 @@ def test_viscosity_dissipates_kinetic_energy_and_stays_stable():
     assert np.all(np.isfinite(vv))                   # stable at CFL 8
     assert ke_v < ke_i                               # viscous dissipation
     assert visc.pos.shape[0] == inv.pos.shape[0]
+
+
+@pytest.mark.parametrize("bad_value", [np.nan, np.inf])
+def test_diffuse_nonfinite_input_exits_before_cg_iterations(
+        monkeypatch, bad_value):
+    u = np.ones((6, 6, 6), dtype=np.float32)
+    u[2, 2, 2] = bad_value
+    fixed = np.zeros_like(u, dtype=bool)
+    laplacian_calls = 0
+    real_laplacian = V._laplacian
+
+    def counting_laplacian(xp, p):
+        nonlocal laplacian_calls
+        laplacian_calls += 1
+        return real_laplacian(xp, p)
+
+    monkeypatch.setattr(V, "_laplacian", counting_laplacian)
+
+    with pytest.raises(V.ViscositySolveError, match="non-finite"):
+        V.diffuse_component(
+            np, u, coef=1.0, fixed=fixed, fixed_value=0.0, max_iter=200)
+
+    # Initial b_norm check aborts before invoking _laplacian or CG iterations.
+    assert laplacian_calls == 0
+
+
+def test_diffuse_mid_iteration_nonfinite_breaks_at_check_every(monkeypatch):
+    u = np.ones((6, 6, 6), dtype=np.float32)
+    fixed = np.zeros_like(u, dtype=bool)
+    laplacian_calls = 0
+    real_laplacian = V._laplacian
+
+    def corrupting_laplacian(xp, p):
+        nonlocal laplacian_calls
+        laplacian_calls += 1
+        out = real_laplacian(xp, p)
+        if laplacian_calls == 3:
+            out = out.copy()
+            out[2, 2, 2] = np.nan
+        return out
+
+    monkeypatch.setattr(V, "_laplacian", corrupting_laplacian)
+
+    with pytest.raises(V.ViscositySolveError, match="non-finite") as exc:
+        V.diffuse_component(
+            np, u, coef=1.0, fixed=fixed, fixed_value=0.0,
+            max_iter=200, check_every=8)
+
+    assert exc.value.iterations == 8
+    # 1 initial residual call + 8 CG iterations before check_every=8 abort.
+    assert laplacian_calls == 9
+
+
+def test_diffuse_rejects_invalid_check_every():
+    u = np.ones((4, 4, 4), dtype=np.float32)
+    fixed = np.zeros_like(u, dtype=bool)
+    for bad in (0, -2, True):
+        with pytest.raises(ValueError, match="check_every"):
+            V.diffuse_component(
+                np, u, coef=1.0, fixed=fixed, fixed_value=0.0,
+                check_every=bad)

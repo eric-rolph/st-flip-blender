@@ -94,3 +94,7 @@ def test_capillary_time_step_clamp():
     assert stats.steps > 1  # the clamp forced substepping of the calm frame
     assert max(stats.dt_values) <= dt_cap + 1e-9
     assert np.all(np.isfinite(s.be.to_numpy(s.vel)))
+
+
+def test_unused_constant_b_removed():
+    assert not hasattr(surface_tension, "_B")

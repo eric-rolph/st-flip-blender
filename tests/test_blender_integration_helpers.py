@@ -2187,3 +2187,70 @@ def test_reflection_orientation_keeps_signed_distance_outward(monkeypatch):
         point, location, winding_normal, 1.0, orientation=-1.0)
 
     assert distance == 1.0
+
+
+def test_solver_panel_gpu_probe_is_nonblocking_and_caches(monkeypatch):
+    import threading
+    import time
+
+    panels = _load_surface_panels(monkeypatch)
+    started = threading.Event()
+    release = threading.Event()
+    calls = 0
+
+    def slow_diag():
+        nonlocal calls
+        calls += 1
+        started.set()
+        release.wait(timeout=2.0)
+        return {
+            "available": True,
+            "device": "Mock RTX",
+            "free_bytes": 4 * 1024 ** 3,
+            "total_bytes": 8 * 1024 ** 3,
+            "error": "",
+        }
+
+    monkeypatch.setattr(panels, "current_cuda_diagnostics", slow_diag)
+    panels.invalidate_gpu_state()
+    settings = types.SimpleNamespace(
+        bake_state="IDLE",
+        st_enabled=True,
+        transfer="flip",
+        two_phase=False,
+        surface_tension=0.0,
+        whitewater=False,
+    )
+    context = types.SimpleNamespace(
+        scene=types.SimpleNamespace(stflip=settings))
+    panel = panels.STFLIP_PT_solver()
+    layout = _RecordingLayout()
+    panel.layout = layout
+
+    t0 = time.monotonic()
+    panel.draw(context)
+    elapsed = time.monotonic() - t0
+
+    assert elapsed < 0.25
+    assert ("label", "Checking CUDA compute...") in layout.records
+    assert ("operator", "stflip.install_gpu") not in layout.records
+    assert started.wait(timeout=1.0)
+
+    release.set()
+    deadline = time.monotonic() + 2.0
+    while panels.gpu_state().get("probing") and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    cached = panels.gpu_state()
+    assert cached["probing"] is False
+    assert cached["available"] is True
+    assert cached["device"] == "Mock RTX"
+    assert calls == 1
+
+    layout_after = _RecordingLayout()
+    panel.layout = layout_after
+    panel.draw(context)
+    assert ("label", "GPU: Mock RTX") in layout_after.records
+    assert calls == 1
+
+    panels.invalidate_gpu_state()
