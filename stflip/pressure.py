@@ -330,6 +330,83 @@ def solve(xp, rhs, kx, ky, kz, liquid, tol=1e-4, max_iter=400,
                        check_every=check_every)
 
 
+def _has_dirichlet_contact(xp, kx, ky, kz, solvable):
+    """Mask of solvable cells with a nonzero conductance path to p = 0."""
+    has = xp.zeros_like(solvable)
+    kx_int = kx[1:-1, :, :] > 0.0
+    has[1:, :, :] |= kx_int & solvable[1:, :, :] & (~solvable[:-1, :, :])
+    has[:-1, :, :] |= kx_int & solvable[:-1, :, :] & (~solvable[1:, :, :])
+    ky_int = ky[:, 1:-1, :] > 0.0
+    has[:, 1:, :] |= ky_int & solvable[:, 1:, :] & (~solvable[:, :-1, :])
+    has[:, :-1, :] |= ky_int & solvable[:, :-1, :] & (~solvable[:, 1:, :])
+    kz_int = kz[:, :, 1:-1] > 0.0
+    has[:, :, 1:] |= kz_int & solvable[:, :, 1:] & (~solvable[:, :, :-1])
+    has[:, :, :-1] |= kz_int & solvable[:, :, :-1] & (~solvable[:, :, 1:])
+    has[0, :, :] |= (kx[0, :, :] > 0.0) & solvable[0, :, :]
+    has[-1, :, :] |= (kx[-1, :, :] > 0.0) & solvable[-1, :, :]
+    has[:, 0, :] |= (ky[:, 0, :] > 0.0) & solvable[:, 0, :]
+    has[:, -1, :] |= (ky[:, -1, :] > 0.0) & solvable[:, -1, :]
+    has[:, :, 0] |= (kz[:, :, 0] > 0.0) & solvable[:, :, 0]
+    has[:, :, -1] |= (kz[:, :, -1] > 0.0) & solvable[:, :, -1]
+    return has
+
+
+def _project_closed_components(xp, rhs, kx, ky, kz, solvable, has_dirichlet):
+    """Subtract per-component mean RHS on connected components with no Dirichlet contact.
+
+    Returns ``(rhs_projected, changed)``. Only touches components completely
+    isolated from ``has_dirichlet`` along positive-conductance faces.
+    """
+    reached = has_dirichlet.copy()
+    ex = (kx[1:-1, :, :] > 0.0) & solvable[1:, :, :] & solvable[:-1, :, :]
+    ey = (ky[:, 1:-1, :] > 0.0) & solvable[:, 1:, :] & solvable[:, :-1, :]
+    ez = (kz[:, :, 1:-1] > 0.0) & solvable[:, :, 1:] & solvable[:, :, :-1]
+
+    def flood(seed_mask):
+        cur = seed_mask.copy()
+        while True:
+            nxt = cur.copy()
+            nxt[1:, :, :] |= ex & cur[:-1, :, :]
+            nxt[:-1, :, :] |= ex & cur[1:, :, :]
+            nxt[:, 1:, :] |= ey & cur[:, :-1, :]
+            nxt[:, :-1, :] |= ey & cur[:, 1:, :]
+            nxt[:, :, 1:] |= ez & cur[:, :, :-1]
+            nxt[:, :, :-1] |= ez & cur[:, :, 1:]
+            if bool(xp.all(nxt == cur)):
+                return cur
+            cur = nxt
+
+    if bool(reached.any()):
+        reached = flood(reached)
+    unreached = solvable & (~reached)
+    if not bool(unreached.any()):
+        return rhs, False
+
+    out = rhs.copy()
+    while bool(unreached.any()):
+        flat_idx = int(xp.argmax(unreached))
+        seed = xp.zeros_like(solvable)
+        seed.ravel()[flat_idx] = True
+        comp = flood(seed) & solvable
+        count = int(comp.sum())
+        if count > 0:
+            mean = float((out * comp).sum(dtype=xp.float64)) / count
+            out = xp.where(comp, out - xp.asarray(mean, dtype=out.dtype), out)
+        unreached = unreached & (~comp)
+    return out, True
+
+
+def _prepare_closed_rhs(xp, rhs, kx, ky, kz, solvable):
+    """Fast-path nullspace projection when the entire system has no Dirichlet contact."""
+    has_dirichlet = _has_dirichlet_contact(xp, kx, ky, kz, solvable)
+    if not bool(has_dirichlet.any()):
+        count = int(solvable.sum())
+        if count > 0:
+            mean = float((rhs * solvable).sum(dtype=xp.float64)) / count
+            rhs = xp.where(solvable, rhs - xp.asarray(mean, dtype=rhs.dtype), 0.0)
+    return rhs, has_dirichlet
+
+
 def _solve_core(xp, rhs, kx, ky, kz, liquid, tol=1e-4, max_iter=400,
                 check_every=8):
     """Diagonal-preconditioned CG on the full given arrays (no cropping)."""
@@ -339,37 +416,47 @@ def _solve_core(xp, rhs, kx, ky, kz, liquid, tol=1e-4, max_iter=400,
     # Cells with an empty row (isolated by solids) cannot be solved for.
     solvable = liquid & (diag > 0.0)
     rhs = rhs * solvable
+    rhs, has_dirichlet = _prepare_closed_rhs(xp, rhs, kx, ky, kz, solvable)
     inv_diag = xp.where(solvable, 1.0 / xp.maximum(diag, 1e-30), 0.0)
 
-    p = xp.zeros_like(rhs)
-    r = rhs.copy()
-    b_norm = math.sqrt(float((r * r).sum()))
-    if b_norm < 1e-30:
-        return p, 0, 0.0
+    def _run_cg(rhs_vec):
+        p = xp.zeros_like(rhs_vec)
+        r = rhs_vec.copy()
+        b_norm = math.sqrt(float((r * r).sum(dtype=xp.float64)))
+        if b_norm < 1e-30:
+            return p, 0, 0.0
 
-    z = inv_diag * r
-    s = z.copy()
-    sigma = (z * r).sum()  # 0-d device scalar
-
-    rel = 1.0
-    it = 0
-    for it in range(1, max_iter + 1):
-        As = apply_laplacian(xp, s, kx, ky, kz, solvable)
-        sAs = (s * As).sum()
-        # Guard breakdown (sAs ~ 0 at exact convergence) without a sync.
-        ok = xp.abs(sAs) > 1e-30
-        alpha = xp.where(ok, sigma / xp.where(ok, sAs, 1.0), 0.0)
-        p = p + alpha * s
-        r = r - alpha * As
         z = inv_diag * r
-        sigma_new = (z * r).sum()
-        ok = xp.abs(sigma) > 1e-30
-        beta = xp.where(ok, sigma_new / xp.where(ok, sigma, 1.0), 0.0)
-        sigma = sigma_new
-        s = z + beta * s
-        if it % check_every == 0 or it == max_iter:
-            rel = math.sqrt(float((r * r).sum())) / b_norm
-            if rel <= tol or not math.isfinite(rel):
-                break
+        s = z.copy()
+        sigma = (z * r).sum(dtype=xp.float64)
 
-    return p * solvable, it, rel
+        rel = 1.0
+        it = 0
+        for it in range(1, max_iter + 1):
+            As = apply_laplacian(xp, s, kx, ky, kz, solvable)
+            sAs = (s * As).sum(dtype=xp.float64)
+            # Guard breakdown (sAs ~ 0 at exact convergence) without a sync.
+            ok = sAs > 1e-30
+            alpha = xp.where(ok, sigma / xp.where(ok, sAs, 1.0), 0.0).astype(p.dtype)
+            p = p + alpha * s
+            r = r - alpha * As
+            if it % check_every == 0 or it == max_iter:
+                rel = math.sqrt(float((r * r).sum(dtype=xp.float64))) / b_norm
+                if rel <= tol or not math.isfinite(rel):
+                    break
+            z = inv_diag * r
+            sigma_new = (z * r).sum(dtype=xp.float64)
+            ok = xp.abs(sigma) > 1e-30
+            beta = xp.where(ok, sigma_new / xp.where(ok, sigma, 1.0), 0.0).astype(z.dtype)
+            sigma = sigma_new
+            s = z + beta * s
+
+        return p * solvable, it, rel
+
+    p, it, rel = _run_cg(rhs)
+    if (not math.isfinite(rel) or rel > tol) and bool(solvable.any()):
+        proj_rhs, changed = _project_closed_components(
+            xp, rhs, kx, ky, kz, solvable, has_dirichlet)
+        if changed:
+            p, it, rel = _run_cg(proj_rhs)
+    return p, it, rel

@@ -67,16 +67,39 @@ def test_apic_recovers_linear_velocity_gradient():
         val = A[axis, 0] * x + A[axis, 1] * y + A[axis, 2] * z + b[axis]
         grids[g] = val.astype(np.float32)
 
-    # Particles well inside the domain so all taps are valid.
+    # Particles well inside the domain (including grid-node aligned positions)
+    # must recover A to float32 machine precision with zero Tikhonov damping.
     rng = np.random.default_rng(1)
     pos = (0.3 + 0.4 * rng.random((200, 3))).astype(np.float32)
+    pos[:2] = np.array([[0.5, 0.5, 0.5], [0.5 + 0.5 * dx, 0.5, 0.5]], dtype=np.float32)
     s.pos = s.be.from_numpy(pos)
     u_new = s._sample_faces(grids, s.pos)
     _v, C = s._g2p_apic(grids, s.pos, u_new)
     C = s.be.to_numpy(C)
-    # Interior particles should recover A to good accuracy.
     err = np.abs(C - A[None]).max(axis=(1, 2))
-    assert np.median(err) < 0.05, f"median C error {np.median(err):.4f}"
+    assert err.max() < 1e-5, f"max C error {err.max():.6e}"
+    assert np.median(err) < 1e-6
+
+
+def test_apic_preserves_rigid_rotation_energy_without_tikhonov_damping():
+    """Analytic 2-tap APIC eliminates the ~10.4%/step Tikhonov damping."""
+    n = 16
+    s = _solver(n=n, gravity=(0, 0, 0), transfer="apic", seed=3)
+    m = np.zeros((n, n, n), bool)
+    m[3:13, 3:13, 3:13] = True
+    s.add_liquid_mask(m)
+    pos0 = s.be.to_numpy(s.pos)
+    r = pos0 - 0.5
+    vel0 = np.zeros_like(pos0)
+    vel0[:, 0] = -r[:, 1] * 4.0
+    vel0[:, 1] = r[:, 0] * 4.0
+    s.vel = s.be.from_numpy(vel0.astype(np.float32))
+    e0 = float((vel0 * vel0).sum())
+    for _ in range(3):
+        s.step_frame()
+    v1 = s.be.to_numpy(s.vel)
+    e1 = float((v1 * v1).sum())
+    assert e1 > 0.90 * e0, f"APIC lost too much rotational energy: {e1 / e0:.3f}"
 
 
 def test_apic_runs_stable_and_carries_C():

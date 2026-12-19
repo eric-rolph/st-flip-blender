@@ -184,6 +184,100 @@ def face_apertures_from_node_sdf(node_sdf, array_module=None):
     return alpha_u, alpha_v, alpha_w
 
 
+def _tet_open_fraction_arrays(xp, s0, s1, s2, s3):
+    """Volume fraction where a linearly interpolated tetrahedron SDF is positive."""
+    values = xp.stack((s0, s1, s2, s3), axis=-1)
+    ordered = xp.sort(values, axis=-1)
+    a = ordered[..., 0]
+    b = ordered[..., 1]
+    c = ordered[..., 2]
+    d = ordered[..., 3]
+    positive_count = (ordered > 0).sum(axis=-1)
+
+    one_positive = (
+        _safe_ratio(xp, d, d - a)
+        * _safe_ratio(xp, d, d - b)
+        * _safe_ratio(xp, d, d - c)
+    )
+    three_positive = 1.0 - (
+        _safe_ratio(xp, -a, b - a)
+        * _safe_ratio(xp, -a, c - a)
+        * _safe_ratio(xp, -a, d - a)
+    )
+    ca = _safe_ratio(xp, c, c - a)
+    cb = _safe_ratio(xp, c, c - b)
+    da = _safe_ratio(xp, d, d - a)
+    db = _safe_ratio(xp, d, d - b)
+    two_positive = ca * cb + cb * da * (1.0 - ca) + da * db * (1.0 - cb)
+
+    fraction = xp.where(
+        positive_count == 0,
+        0.0,
+        xp.where(
+            positive_count == 1,
+            one_positive,
+            xp.where(
+                positive_count == 2,
+                two_positive,
+                xp.where(positive_count == 3, three_positive, 1.0),
+            ),
+        ),
+    )
+    return xp.clip(fraction, 0.0, 1.0)
+
+
+def tetrahedron_open_fraction(
+    s0,
+    s1,
+    s2,
+    s3,
+    array_module=None,
+):
+    """Return the positive-SDF volume fraction of one or many tetrahedra."""
+    xp = _array_module(array_module)
+    s0, s1, s2, s3 = _broadcast_numeric(
+        xp,
+        (("s0", s0), ("s1", s1), ("s2", s2), ("s3", s3)),
+    )
+    return _tet_open_fraction_arrays(xp, s0, s1, s2, s3)
+
+
+def cell_open_fractions_from_node_sdf(node_sdf, array_module=None):
+    """Compute open-volume fractions in [0, 1] for all cells of a MAC grid.
+
+    Splits each hexahedral cell symmetrically into 24 equal-volume tetrahedra
+    joining each face's 4 corner-to-face-center triangles to the cell center.
+    Exact for planar signed-distance fields and complementary under sign flip.
+    """
+    xp, sdf = _validated_node_sdf(node_sdf, array_module)
+    c000 = sdf[:-1, :-1, :-1]
+    c100 = sdf[1:, :-1, :-1]
+    c010 = sdf[:-1, 1:, :-1]
+    c110 = sdf[1:, 1:, :-1]
+    c001 = sdf[:-1, :-1, 1:]
+    c101 = sdf[1:, :-1, 1:]
+    c011 = sdf[:-1, 1:, 1:]
+    c111 = sdf[1:, 1:, 1:]
+    center = 0.125 * (
+        c000 + c100 + c010 + c110 + c001 + c101 + c011 + c111)
+    faces = (
+        (c000, c010, c011, c001),
+        (c100, c110, c111, c101),
+        (c000, c100, c101, c001),
+        (c010, c110, c111, c011),
+        (c000, c100, c110, c010),
+        (c001, c101, c111, c011),
+    )
+    total = xp.zeros(center.shape, dtype=xp.float32)
+    for a, b, c, d in faces:
+        fc = 0.25 * (a + b + c + d)
+        total = total + _tet_open_fraction_arrays(xp, a, b, fc, center)
+        total = total + _tet_open_fraction_arrays(xp, b, c, fc, center)
+        total = total + _tet_open_fraction_arrays(xp, c, d, fc, center)
+        total = total + _tet_open_fraction_arrays(xp, d, a, fc, center)
+    return xp.clip(total / 24.0, 0.0, 1.0)
+
+
 def solid_cells_from_node_sdf(node_sdf, array_module=None):
     """Classify cells that are completely covered by solid geometry.
 
@@ -292,9 +386,11 @@ def weighted_divergence(
 
 
 __all__ = [
+    "cell_open_fractions_from_node_sdf",
     "face_apertures_from_node_sdf",
     "solid_cells_from_node_sdf",
     "square_open_fraction",
+    "tetrahedron_open_fraction",
     "triangle_open_fraction",
     "weighted_divergence",
 ]

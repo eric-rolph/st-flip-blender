@@ -124,32 +124,34 @@ def stabilize_component(xp, u_hat, rho_face, kx, ky, kz, dof_mask,
     x = u_hat.copy()
     # r = R*u_hat - (R + A) x0 = -A u_hat on the solvable rows.
     r = (-apply_laplacian(xp, x, kx, ky, kz, solvable)) * solvable
-    b_norm = math.sqrt(float((r * r).sum()))
+    b_norm = math.sqrt(float((r * r).sum(dtype=xp.float64)))
     if b_norm < 1e-30:
         return xp.where(solvable, x, u_hat), 0, 0.0
 
     z = inv_diag * r
     s = z.copy()
-    sigma_dot = (z * r).sum()  # 0-d device scalar
+    sigma_dot = (z * r).sum(dtype=xp.float64)  # 0-d device scalar
 
     rel = 1.0
     it = 0
     for it in range(1, max_iter + 1):
         As = (rho * s * solvable
               + apply_laplacian(xp, s, kx, ky, kz, solvable))
-        sAs = (s * As).sum()
+        sAs = (s * As).sum(dtype=xp.float64)
         ok = xp.abs(sAs) > 1e-30
-        alpha = xp.where(ok, sigma_dot / xp.where(ok, sAs, 1.0), 0.0)
+        alpha = xp.where(
+            ok, sigma_dot / xp.where(ok, sAs, 1.0), 0.0).astype(x.dtype)
         x = x + alpha * s
         r = r - alpha * As
         z = inv_diag * r
-        sigma_new = (z * r).sum()
+        sigma_new = (z * r).sum(dtype=xp.float64)
         ok = xp.abs(sigma_dot) > 1e-30
-        beta = xp.where(ok, sigma_new / xp.where(ok, sigma_dot, 1.0), 0.0)
+        beta = xp.where(
+            ok, sigma_new / xp.where(ok, sigma_dot, 1.0), 0.0).astype(z.dtype)
         sigma_dot = sigma_new
         s = z + beta * s
         if it % check_every == 0 or it == max_iter:
-            rel = math.sqrt(float((r * r).sum())) / b_norm
+            rel = math.sqrt(float((r * r).sum(dtype=xp.float64))) / b_norm
             if rel <= tol or not math.isfinite(rel):
                 break
 

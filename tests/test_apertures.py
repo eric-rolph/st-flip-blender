@@ -173,3 +173,32 @@ def test_weighted_divergence_rejects_shape_range_and_finite_errors():
         weighted_divergence(
             u, v, w, alpha_u, alpha_v, alpha_w, 0.0
         )
+
+
+def test_tetrahedron_and_cell_open_fractions_from_node_sdf():
+    from stflip.apertures import (
+        cell_open_fractions_from_node_sdf,
+        tetrahedron_open_fraction,
+    )
+
+    assert tetrahedron_open_fraction(1.0, 2.0, 3.0, 4.0) == pytest.approx(1.0)
+    assert tetrahedron_open_fraction(-1.0, -2.0, -3.0, -4.0) == pytest.approx(0.0)
+    assert tetrahedron_open_fraction(-1.0, 1.0, 1.0, 1.0) == pytest.approx(0.875)
+    assert (
+        tetrahedron_open_fraction(-1.0, -1.0, 1.0, 1.0)
+        + tetrahedron_open_fraction(1.0, 1.0, -1.0, -1.0)
+    ) == pytest.approx(1.0)
+
+    # Planar cut x > 0.25 -> 0.75 open volume fraction.
+    node_sdf = np.empty((2, 2, 2), dtype=np.float64)
+    node_sdf[0, :, :] = -0.25
+    node_sdf[1, :, :] = 0.75
+    vol = cell_open_fractions_from_node_sdf(node_sdf)
+    np.testing.assert_allclose(vol, 0.75, atol=1e-6)
+
+    # Complementary under sign flip.
+    rng = np.random.default_rng(7)
+    rand_nodes = rng.normal(size=(4, 4, 4)).astype(np.float32)
+    v_pos = cell_open_fractions_from_node_sdf(rand_nodes)
+    v_neg = cell_open_fractions_from_node_sdf(-rand_nodes)
+    np.testing.assert_allclose(v_pos + v_neg, 1.0, atol=1e-5)

@@ -157,9 +157,10 @@ def test_small_grid_falls_back_to_jacobi_identically():
     [
         ((64, 64, 64), 5),
         ((48, 32, 96), 4),
-        ((100, 80, 60), 3),   # 100->50->25 (odd) stops coarsening
-        ((50, 50, 50), 2),
-        ((7, 7, 7), 1),       # cannot coarsen at all
+        ((100, 80, 60), 5),   # 100->50->25->13->7 (odd extents padded)
+        ((50, 50, 50), 5),    # 50->25->13->7->4
+        ((7, 7, 7), 2),       # 7->4 via 1-cell padding
+        ((5, 5, 5), 1),       # cannot coarsen to min_size=4
     ],
 )
 def test_hierarchy_depth(shape, expected_levels):
@@ -167,9 +168,143 @@ def test_hierarchy_depth(shape, expected_levels):
     solvable = liquid & (pressure.diagonal(np, kx, ky, kz, liquid) > 0.0)
     levels = multigrid.build_hierarchy(np, kx, ky, kz, solvable)
     assert len(levels) == expected_levels
-    # Each level halves the previous one along every axis.
+    # Each level halves the previous one along every axis (ceiling on odd axes).
     for coarse, fine in zip(levels[1:], levels[:-1]):
-        assert coarse.shape == tuple(d // 2 for d in fine.shape)
+        assert coarse.shape == tuple((d + 1) // 2 for d in fine.shape)
+
+
+def test_vcycle_hierarchy_builds_and_solves_on_odd_cropped_boxes():
+    """Odd active bounding boxes must build full V-cycles rather than falling
+    back to Jacobi-PCG, and match Jacobi to float32 precision."""
+    n = 48
+    rng = np.random.default_rng(11)
+    kx = rng.uniform(0.5, 2.0, (n + 1, n, n)).astype(np.float32)
+    ky = rng.uniform(0.5, 2.0, (n, n + 1, n)).astype(np.float32)
+    kz = rng.uniform(0.5, 2.0, (n, n, n + 1)).astype(np.float32)
+    liquid = np.zeros((n, n, n), bool)
+    liquid[11:36, 9:34, 7:30] = True  # (25, 25, 23) + 1-cell halo = (27, 27, 25)
+    rhs = rng.standard_normal((n, n, n)).astype(np.float32) * liquid
+
+    boxes = pressure.crop_boxes(np, rhs, kx, ky, kz, liquid)
+    assert boxes is not None and len(boxes) == 1
+    sub_parts = boxes[0][0]
+    assert all(d % 2 == 1 for d in sub_parts[4].shape)
+    levels = multigrid.build_hierarchy(
+        np, sub_parts[1], sub_parts[2], sub_parts[3], sub_parts[4])
+    assert len(levels) >= 3
+
+    pj, jac_iters, _ = pressure.solve(
+        np, rhs, kx, ky, kz, liquid, tol=1e-5, max_iter=800)
+    pm, mg_iters, rel = multigrid.solve(
+        np, rhs, kx, ky, kz, liquid, tol=1e-5, max_iter=800)
+    assert rel <= 1e-5
+    assert mg_iters < jac_iters / 2
+    assert _true_rel_residual(pm, rhs, kx, ky, kz, liquid) <= 1e-4
+    solvable = liquid & (pressure.diagonal(np, kx, ky, kz, liquid) > 0.0)
+    scale = float(np.abs(pj[solvable]).max())
+    assert np.abs((pm - pj) * solvable).max() <= 1e-3 * scale
+
+
+def test_one_cell_air_gap_does_not_short_circuit_and_preserves_dirichlet():
+    """A 1-cell air gap at an odd index must yield 0 coarse conductance across
+    the gap while preserving fine wet-to-dry Dirichlet conductances in
+    diag_extra."""
+    n = 32
+    kx = np.ones((n + 1, n, n), np.float32)
+    ky = np.ones((n, n + 1, n), np.float32)
+    kz = np.ones((n, n, n + 1), np.float32)
+    kx[0] = kx[-1] = 0.0
+    ky[:, 0] = ky[:, -1] = 0.0
+    kz[:, :, 0] = 0.0
+    liquid = np.ones((n, n, n), bool)
+    gap = 15  # coarse block 7 is {14, 15}, coarse block 8 is {16, 17}
+    liquid[:, :, gap] = False
+    kz[:, :, gap] = 1000.0
+    kz[:, :, gap + 1] = 1000.0
+
+    solvable = liquid & (pressure.diagonal(np, kx, ky, kz, liquid) > 0.0)
+    levels = multigrid.build_hierarchy(np, kx, ky, kz, solvable)
+    # Coarse face z=8 lies on fine face z=16 (dry 15 <-> wet 16): must stay 0.
+    assert np.all(levels[1].kz[:, :, 8] == 0.0)
+    # Both sides of the air gap keep their Dirichlet anchor in diag_extra.
+    assert levels[1].diag_extra[:, :, 7].min() > 0.0
+    assert levels[1].diag_extra[:, :, 8].min() > 0.0
+
+    # A 1-cell-thick wet sheet surrounded by air remains solvable on coarse grid.
+    sheet = np.zeros((n, n, n), bool)
+    sheet[:, :, 15] = True
+    solv_sheet = sheet & (pressure.diagonal(np, kx, ky, kz, sheet) > 0.0)
+    sheet_levels = multigrid.build_hierarchy(np, kx, ky, kz, solv_sheet)
+    assert np.all(sheet_levels[1].solvable[:, :, 7])
+    assert np.all(sheet_levels[1].diag_extra[:, :, 7] > 0.0)
+
+    # Opposite signs on the two slabs stay cleanly decoupled.
+    rhs = np.where(
+        np.arange(n)[None, None, :] < gap, 1.0, -1.0).astype(np.float32) * liquid
+    pm, iters, rel = multigrid.solve(
+        np, rhs, kx, ky, kz, liquid, tol=1e-5, max_iter=400)
+    pj, _, _ = pressure.solve(
+        np, rhs, kx, ky, kz, liquid, tol=1e-5, max_iter=400)
+    assert rel <= 1e-5 and iters <= 32
+    assert np.allclose(pm, pj, atol=1e-3, rtol=1e-3)
+
+
+def test_closed_component_mean_projection_avoids_residual_floor():
+    """Sealed cavities (including mixed open+sealed components) converge even
+    when RHS carries a nonzero nullspace offset."""
+    n = 16
+    kx = np.ones((n + 1, n, n), np.float32)
+    ky = np.ones((n, n + 1, n), np.float32)
+    kz = np.ones((n, n, n + 1), np.float32)
+    kx[0] = kx[-1] = 0.0
+    ky[:, 0] = ky[:, -1] = 0.0
+    kz[:, :, 0] = kz[:, :, -1] = 0.0
+    liquid = np.ones((n, n, n), bool)
+    rng = np.random.default_rng(13)
+    rhs = (rng.standard_normal((n, n, n)).astype(np.float32) + 5.0) * liquid
+
+    for solve_fn in (pressure.solve, multigrid.solve):
+        p, _it, rel = solve_fn(np, rhs, kx, ky, kz, liquid, tol=1e-5, max_iter=400)
+        assert rel <= 1e-5
+        assert np.all(np.isfinite(p))
+
+    # Mixed domain: one sealed chamber (x < 6) and one open-top chamber (x >= 8).
+    liquid[:] = True
+    liquid[6:8, :, :] = False
+    kx[6:9, :, :] = 0.0
+    ky[:, 0] = ky[:, -1] = 0.0
+    kz[:, :, 0] = 0.0
+    kz[:, :, -1] = np.where(np.arange(n)[:, None] >= 8, 1.0, 0.0)
+    rhs_mixed = np.where(
+        np.arange(n)[:, None, None] < 6, 3.0, 1.0).astype(np.float32) * liquid
+    for solve_fn in (pressure.solve, multigrid.solve):
+        p, _it, rel = solve_fn(
+            np, rhs_mixed, kx, ky, kz, liquid, tol=1e-5, max_iter=400)
+        assert rel <= 1e-5
+        assert np.all(np.isfinite(p))
+
+
+def test_glug_benchmark_uses_vcycle_on_odd_grid_and_converges():
+    """GlugBenchmark has odd lateral dimensions and a sealed two-phase cavity;
+    odd-dimension padding + mean projection must converge in ~16 MG iters."""
+    from stflip.benchmarks import GlugBenchmark
+
+    case = GlugBenchmark()
+    grid = case.grid(longest_resolution=24)
+    assert any(d % 2 == 1 for d in grid.shape)
+    p = Params(
+        resolution=grid.shape, dx=grid.dx, gravity=(0.0, 0.0, -9.81),
+        frame_dt=1.0 / 24.0, cfl_target=4.0, particles_per_cell=2,
+        gas_particles_per_cell=2, two_phase=True, surface_tension=0.0728,
+        pressure_solver="multigrid", pcg_tol=1e-6, seed=0,
+    )
+    s = STFLIPSolver(p, "cpu")
+    s.set_solid_sdf(case.solid_sdf_cells(grid), case.solid_sdf_nodes(grid))
+    s.add_liquid_mask(case.liquid_mask(grid))
+    s.fill_gas()
+    stats = s.step_frame()
+    assert stats.pcg_iters and max(stats.pcg_iters) <= 24
+    assert max(stats.pcg_rel_residuals) <= 1e-6
 
 
 def test_empty_and_zero_mask_are_trivial():

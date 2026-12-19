@@ -189,12 +189,34 @@ class _RecordingSolver(STFLIPSolver):
 
 
 class TestRecomputeContract:
-    def test_p2g_recompute_matches_draw(self):
-        # The exact normalization recomputes gamma at P2G time instead of
-        # persisting it; that is only correct while nothing between the
-        # draw and the next deposit modifies velocities.  Exercise the
-        # riskiest tail features (sheeting, moving solid, gravity) and
-        # assert every P2G recompute reproduces the preceding draw bitwise.
+    def test_p2g_recompute_matches_draw_without_solids(self):
+        # In pure fluid (no solid collision velocity projection in the step
+        # tail), speed-mode exact normalization recomputes gamma at P2G time
+        # and reproduces the preceding draw bitwise.
+        n = 12
+        params = Params(
+            resolution=(n, n, n), dx=1.0 / n, gravity=(0.0, 0.0, -9.81),
+            frame_dt=1.0 / 24.0, cfl_target=8.0, particles_per_cell=2,
+            st_enabled=True, adaptive_gamma=True, sheeting=1.0, seed=3,
+        )
+        solver = _RecordingSolver(params, get_backend("cpu"))
+        solver.add_liquid_mask(_dam_mask(n))
+        for _ in range(3):
+            solver.step_frame()
+
+        calls = solver.gamma_calls
+        assert len(calls) >= 4
+        checked = 0
+        for (draw_dt, draw_gamma), (p2g_dt, p2g_gamma) in zip(
+                calls[1::2], calls[2::2]):
+            assert p2g_dt == draw_dt
+            assert np.array_equal(draw_gamma, p2g_gamma)
+            checked += 1
+        assert checked >= 1
+
+    def test_gamma_persists_across_solid_collision_projection(self):
+        # When solid collision velocity projection can alter vel after the
+        # draw, exact normalization persists draw-time gamma to _gamma_prev.
         n = 12
         params = Params(
             resolution=(n, n, n), dx=1.0 / n, gravity=(0.0, 0.0, -9.81),
@@ -212,14 +234,9 @@ class TestRecomputeContract:
         for _ in range(3):
             solver.step_frame()
 
-        calls = solver.gamma_calls
-        assert len(calls) >= 4
-        # Calls alternate P2G (recompute) and draw within each substep; a
-        # draw at index k must match the following substep's P2G at k + 1.
-        checked = 0
-        for (draw_dt, draw_gamma), (p2g_dt, p2g_gamma) in zip(
-                calls[1::2], calls[2::2]):
-            assert p2g_dt == draw_dt
-            assert np.array_equal(draw_gamma, p2g_gamma)
-            checked += 1
-        assert checked >= 1
+        assert solver._gamma_prev is not None
+        assert solver.gamma_calls
+        assert np.array_equal(
+            solver.be.to_numpy(solver._gamma_prev),
+            solver.gamma_calls[-1][1],
+        )
