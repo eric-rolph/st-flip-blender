@@ -7,7 +7,7 @@ The default cache path is blend-relative, which needs a saved `.blend`. Either
 save the file, or set an absolute **Cache Directory** and bake without saving.
 
 **Resume refuses to continue ("inputs changed").**
-Resume requires a scene-owned schema-v2 checkpoint from the same add-on version,
+Resume requires a scene-owned schema-v3 checkpoint from the same add-on version,
 the same backend, a matching simulation fingerprint, and Scene End later than
 the last committed frame.
 
@@ -128,6 +128,6 @@ enough for playback and re-surfacing. Plan disk for long, high-resolution bakes.
 
 ## Still stuck?
 
-Check the top-level [README](../README.md) for paper coverage and known
+Check [paper coverage](paper-coverage.md) for what is implemented and the known
 limitations, and the [settings guide](settings-guide.md) for what each control
 actually does.

@@ -1,7 +1,7 @@
 # Settings guide
 
-This is the *practical* companion to the full settings table in the top-level
-[README](../README.md#solver-settings). It answers "which knob do I turn?"
+This page answers "which knob do I turn?" The [full settings table](#all-settings)
+is at the end.
 
 ## The two you always set
 
@@ -178,3 +178,63 @@ CPU and CUDA evolved results are close, not guaranteed bitwise-identical.
 | Big splash | FLIP | 8 | Whitewater, Sheeting 0.5 |
 | Bubbling / glug | FLIP | 6 | Two-Phase |
 | Large final bake | (as above) | 8 | Multigrid, GPU |
+
+## All settings
+
+"Paper ref" points to the section or equation in the
+[ST-FLIP paper](https://doi.org/10.1145/3811289).
+
+| Setting | Paper ref | Meaning |
+|---|---|---|
+| Target CFL | Algorithm 1, §4 | Global step target from 0.5–30; paper examples use values through 30 |
+| Particles / Cell | §4.5 | Initial samples per occupied cell, 1–64; paper sweeps 1–16 against a 50-particle reference |
+| Spatiotemporal Sampling | §3 | Disable temporal weighting and jitter for an instantaneous-P2G ablation; this is not a full standard-FLIP/GFM baseline |
+| Jitter Strength (γ) | Eq. 10 | Base temporal jitter amplitude; 1 permits full-slab jitter before adaptive attenuation |
+| Adaptive Attenuation | §3.10 | Less jitter noise on calm surfaces |
+| Interface Steepness (η) | Eq. 13 | Lower = steeper/stronger leveling; higher = finer detail/noise |
+| Transfer | §3.9 | Velocity transfer: FLIP (detail, noisier), APIC (low-dissipation, smooth), PIC (very smooth) |
+| FLIP Fraction | §4 | FLIP/PIC blend (default 0.98); FLIP transfer only |
+| Two-Phase (Gas) + Gas Density | §3.1, 3.6 | Couple a light gas so air drives splashes and rising bubbles (glugging) |
+| Surface Tension (σ) | §3.9 | CSF surface tension; small-scale, needs high resolution |
+| Sparse Grid | — | Use a block-aligned dense active-window crop for localized flows; this is not tiled sparse storage |
+| Whitewater | §4.9 | Foam/spray/bubble secondaries; with Two-Phase, spray and bubbles ride the simulated air field |
+| Random Seed | §3.10 | Reproducible particle placement, temporal jitter, and force randomness; seed 0 is an add-on default, not a published paper value |
+| Initial / Inflow Velocity | §4.8 | Liquid and inflow sources can use uniform or solid-body rotational fields; inflows can be limited to an inclusive scene-frame range |
+| Outflow Mode | §4.8 | Interior particle-removal volume or exterior half-cell `p=0` pressure outlet |
+| Advanced Solver | §3.3, §3.7 | Liquid density, local advection CFL, PCG tolerance/limit, and relative density floor |
+| Pressure Solver | §3.6–3.7 | Jacobi-PCG (default) or geometric multigrid; both use one or more tight active boxes when the projected reduction is worthwhile, including splits at empty lattice planes; multigrid falls back to Jacobi on grids too small to coarsen |
+| Materials & Look | — | One-click fluid materials (water, clear, honey, juice, milk, lava) plus a Studio Look setup (EEVEE Next raytracing + sky world + sun) so a bake renders with real refraction immediately |
+| Paper MCF Surface | Appendix B | Fixed radius/voxel `0.5Δx`, Gaussian `σ=2Δx`, feature mask `θ=2, ζ=5`, and `0.5` isovalue; `kψ` defaults to 30 |
+| Final / Paper Fidelity | §3, §4, Appendix B | Curated settings-only preset: resets Experiment Profile to Custom, then applies CFL 8, 8 PPC, seed 0, ST sampling, `γ=1`, adaptive attenuation, `ηφ=0.5`, FLIP 0.98, local CFL 1, PPE tolerance `1e-4`, Paper MCF 30, and zero mesh adaptivity. It preserves existing cache files and leaves unlisted scene/solver controls unchanged |
+| Viscosity | — | Kinematic viscosity in m²/s, solved implicitly; 0 is inviscid |
+| Capillary Clamp Scale, Kick Limiter and Implicit Stabilizer | — | Active when Surface Tension is above 0. They trade capillary accuracy for fewer substeps; see [Surface tension](#surface-tension) |
+| Sheeting | — | Position-only anti-clumping strength; 0 (default) is off |
+| Advection Reflection | — | Off by default. Advects through freshly projected fields with a mid-step reflected momentum update, to lose less energy at high CFL. See the [scheme and measurements](design/advection-reflection.md) |
+| Advection Bound | — | Global (default) sizes every particle's advection sub-steps from the domain-wide maximum speed. Local uses a per-particle bound, which is faster in mixed calm/fast scenes. See the [study](design/local-speed-advection.md) |
+| Compute Backend | — | Auto uses a CUDA GPU when available, else the CPU. CPU (NumPy) and GPU (CUDA) force one; GPU falls back to the CPU with a warning |
+| Calm Smoothing | — | Extra Paper MCF passes on calm regions, limited to less than one voxel of movement; 0 (default) is off |
+
+### Where the controls live
+
+The Blender UI exposes these inputs for the implemented solver:
+resolution, target CFL, particles/cell, `γ`, adaptive attenuation, `η`,
+FLIP/PIC blend, seed, backend, gravity, frame rate/range, per-source uniform
+or solid-body velocity (linear velocity, world center/axis, and signed angular
+speed), optional inflow active frames, both outflow modes, density,
+local CFL, PCG controls, and the relative density floor. Surface controls
+include deterministic Geometry Nodes preview settings plus a paper-MCF mode
+with iterations, OpenVDB adaptivity, a dense-grid voxel guard, cancellable
+full-cache rebuild, and live cached-frame refresh. Blender Laplacian smoothing
+remains preview-only and is deliberately not labeled as paper MCF. Every
+bake records these settings in its cache metadata. The solver's Python
+`Params` API additionally exposes liquid density, pressure tolerance/iteration
+limit, local advection CFL, the under-sampling threshold, and the relative
+density floor. Paper-stated defaults include `γ = 1`, `ηφ = 0.5`,
+`αFLIP = 0.98`, local CFL `= 1`, and PPE tolerance `= 1e-4`; the add-on also
+uses `ρ = 1000` and a 400-iteration PCG limit. Paper MCF defaults to `kψ=30`.
+The Solver panel additionally exposes the velocity transfer scheme
+(FLIP/APIC/PIC), two-phase gas coupling with gas density and gas particles/cell,
+the surface-tension coefficient, and the sparse-grid toggle; inflows gain an
+"Emit Gas" option in two-phase mode. Obstacles gain an "Animated (Moving Wall)"
+toggle for rigid motion and stable-topology deformation, also scriptable via
+`set_solid_sdf(..., solid_vel=...)`.

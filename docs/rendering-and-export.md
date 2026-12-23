@@ -4,6 +4,17 @@ A bake produces **particles**. To render water you turn those particles into a
 **surface**, then shade it. This page covers both, plus motion blur and
 exporting to other applications.
 
+The bake produces two objects:
+
+- **STFLIP Particles** — a point cloud with a `velocity` point attribute
+  (usable for motion blur or Geometry Nodes).
+- **STFLIP Liquid Surface** — choose **Fast Preview** for deterministic
+  Geometry Nodes points → volume → mesh output, or **Paper MCF** for the
+  Appendix-B `0.5Δx` sphere union, 2× scalar grid, fixed feature mask, and
+  level-set mean-curvature flow before OpenVDB polygonization. Paper MCF uses
+  `kψ = 30` by default; the dense scalar stage follows the selected NumPy/CuPy
+  backend while OpenVDB meshing is CPU-only.
+
 ## Surface reconstruction methods
 
 Set **Surface Method** (in the surface panel):
@@ -45,6 +56,32 @@ the rebuild can subtract the origin in float64. If a large-world legacy cache
 has already lost Paper-scale detail to float32 quantization, the rebuild fails
 closed and requests a fresh simulation bake with the current add-on; it never
 silently produces a lower-fidelity Paper mesh.
+
+### How the Paper surface cache works
+
+Paper surfaces are derived cache entries, separate from restart checkpoints.
+When selected before a simulation bake, each committed output frame receives a
+matching surface mesh. **Rebuild Paper Surface Cache** regenerates every
+committed particle frame after changing MCF/adaptivity settings, is cancellable
+between frames, and activates the new configuration only after the full range
+finishes. A conservative preflight budgets the configured field cap, dense
+temporaries, particle copies, OpenVDB work, and any live solver. If the combined
+CUDA allocation is unsafe but host RAM is sufficient, the simulation remains
+on CUDA while the entire derived surface configuration is pinned to CPU—frames
+are never mixed across reconstruction backends. The voxel setting is a hard
+field-size cap, not by itself a memory guarantee. **Fast Preview** remains the
+recommended interactive/scrubbing mode.
+Each derived mesh is bound to the exact source-position hash, reconstruction
+configuration hash, frame number, and its own mesh hash.
+
+Surface reconstruction is not part of the authoritative solver transaction. A
+runtime OpenVDB, allocation, or derived-cache failure is recorded as a failed
+Paper cache while particle frames and primary-solver checkpoints continue to
+commit. Resume follows the current Surface Method; it never revives an old
+Paper configuration after the user switches to Fast Preview or disables
+surfacing. A missing, failed, changed, or memory-unsafe Paper configuration is
+left inactive and can be regenerated over all committed frames with **Rebuild
+Paper Surface Cache**.
 
 ## Shading the water — the fast path
 
@@ -92,6 +129,19 @@ Maya, Unreal, etc.:
 Export bakes the reconstructed surface across the frame range into a single
 animated cache file, decoupling downstream rendering from Blender and from the
 solver cache.
+
+### Playback handoff for other tools
+
+The open **Downstream Export** panel exposes **Export Playback Handoff**, which
+writes an atomic ZIP for downstream procedural or AI-assisted enhancement. It
+contains only committed, validated playback NPZ
+frames (`positions`, `velocities`), a strict versioned manifest, per-frame
+SHA-256 hashes and counts, Blender world-space/unit/timing declarations,
+sanitized solver settings, and validated metrics when available. Raw resume
+checkpoints are deliberately excluded. The manifest explicitly declares that
+stable particle IDs, foam/spray labels, inferred microdetail, and an AI model
+are absent, so consumers cannot mistake a transport package for a turnkey
+detail generator.
 
 ## A clean final-frame workflow
 

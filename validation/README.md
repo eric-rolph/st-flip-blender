@@ -1,8 +1,76 @@
 # Validation artifacts
 
 This directory contains auditable validation outputs, not undocumented
-reference truth. The checked `stflip_matched_cpu.json` is the separate matched
-ST-FLIP/instantaneous-ablation artifact described in the top-level README.
+reference truth.
+
+- [Matched core validation](#matched-core-validation): ST-FLIP against the same
+  solver without temporal sampling.
+- [Paper-reference scenes](#paper-reference-scenes): the compact Kleefsman and glug
+  scenes, and how to compare with measured data.
+- [Artifact contract](#artifact-contract): what each JSON file records.
+
+## Matched core validation
+
+`tools/run_validation.py` runs a deterministic four-case matrix on one fixed
+backend: ST-FLIP and instantaneous-P2G at matched target CFL 1 and 16. It
+requires identical initial particle hashes, records actual (not merely target)
+CFL, residual bounds, trajectory/occupancy/energy differences, output hashes,
+and timing in a separate section. The instantaneous branch is an ablation of
+this solver; it is not the paper's standard-FLIP/GFM reference implementation.
+
+```bash
+python tools/run_validation.py
+python tools/run_validation.py --scale evidence --seeds 0 1 2 --require-validation-ready
+```
+
+The quick scale is a 2-PPC CI/developer stress smoke and may correctly report
+that it did not reach high observed CFL or the expected coherence trend. The
+evidence scale uses the paper/add-on default of 8 PPC. Its internal regression
+gate requires lower mean error in the bounded Eq. 13 pressure/interface phase
+field, higher mean threshold-interface IoU, and strict-majority agreement for
+both across three seeds. Raw Eq. 8 deposited-mass RMSE remains prominent as a
+non-gating Monte Carlo-variance diagnostic. CUDA timing must be run separately
+at the same ST-FLIP configuration; changing the method, target CFL, and backend
+in one speedup ratio would conflate three effects.
+
+This matrix validates the implemented temporal mechanism and an internal
+phase-field coherence surrogate, not an exact paper reproduction: it uses a
+dense unit-cube dam break and an internal diffuse-phase instantaneous ablation
+instead of standard FLIP/GFM or APIC. It does not replace the paper's
+predeclared `T=7` SDF/mass-slice studies or MCF-smoothed render-surface normal
+metric. The add-on now implements that surface operator, but
+`tools/run_validation.py` does not reproduce the paper's geometry or reference
+data. The separate paper-reference runner described below supplies declared geometry
+without bundling experimental traces. Output hashes are audit fingerprints for
+the artifact's declared
+Python/NumPy/backend environment, not bitwise-determinism claims across
+hardware or numerical-library versions.
+
+The checked [three-seed CPU evidence artifact](stflip_matched_cpu.json)
+was regenerated for v0.23.1 from clean implementation commit `84837bc`. Its
+embedded solver-source hashes match that release's implementation, not the current
+source, and it has not been regenerated since. Every run
+reached observed particle CFL above 10.6. Mean Eq. 13 phase RMSE was `0.07880`
+for ST-FLIP versus `0.08574` for the instantaneous ablation (ratio `0.9191`,
+ST better in 3/3 seeds).
+
+Mean threshold-interface IoU was `0.92829` versus `0.92175` (ST better in 3/3).
+Raw deposited-mass RMSE was `0.23379` versus `0.23034` (ratio `1.0150`, ST
+better in only 1/3), so that diagnostic remains inconclusive.
+
+## Paper-reference scenes
+
+`tools/run_paper_validation.py` has two compact, bpy-free reference scenes:
+
+- **Kleefsman** uses the published 3-D tank, initial water block, obstacle, and
+  H2/H4 x-coordinates. It records fixed-seed water-height series and an exact
+  atmospheric-pressure roof boundary. The
+  centreline y-coordinate and particle-to-height estimator are explicit
+  implementation choices.
+- **Glug** uses the ST-FLIP paper's published dimension ratios for the two
+  containers and connector. Unpublished wall and placement choices are stored
+  as assumptions, so this is a paper-constrained regression scene rather than
+  a pixel-identical reproduction or PF-FLIP comparison.
 
 The compact paper-reference runner writes new strict, atomic JSON artifacts for
 two reproducible scene definitions:

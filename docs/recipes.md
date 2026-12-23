@@ -10,6 +10,16 @@ frame range, and configures exactly the solver features it needs — switching
 scene presets resets feature settings so a viscous pour never leaves a later
 fountain sticky.
 
+## What the add-on suits
+
+| Workflow | Practical support | Boundary |
+|---|---|---|
+| Cropped environment puddles and standing water | GPU/CPU bakes, cut-cell obstacles, resumable primary-fluid caches, high global CFL, and Blender surfacing | Dense storage inside the active window and Python scene voxelization make full landscapes impractical; build a shot-sized interaction domain |
+| Rain, leaks, and jets | Scheduled inflows support uniform or solid-body velocity; viscosity, CSF surface tension, and two-phase air are optional | Refill is occupancy based, not a prescribed flow-rate or pressure/head boundary; droplet distributions and wetting are not modeled |
+| Vortex and sci-fi prop look development | Initial rotation, force fields, and prescribed Animated Moving Wall obstacles can drive vortices, rotors, and mixers | No torque or two-way rigid-body/FSI solve; solid motion is authored, not solved from fluid forces |
+| Moving tire or mechanism interaction | Animated obstacles support rigid transforms and stable-topology deformation sampled at output frames | Combined transform-plus-deformation uses the rigid-velocity path; topology-changing deformation has no deformation velocity; Resume re-samples motion |
+| AI/procedural detail enhancement | A portable playback handoff exports committed world-space particle positions, velocities, settings, units, timing, hashes, and optional metrics | No stable particle IDs, foam/spray labels, training pairs, inference model, or generated microdetail; temporal AI consistency remains a downstream responsibility |
+
 ---
 
 ## Viscous Pour (honey, lava, thick paint)
@@ -96,8 +106,9 @@ inflow may not need an outflow if the Domain has enough unused capacity.
 
 ## Whirlpool / draining vortex
 
-Use the built-in **Whirlpool Preview** button (an *approximate* preview of the
-paper's published whirlpool dimensions with a pressure outlet). It sets domain,
+Use the built-in **Whirlpool Preview** button (an *approximate*, low-resolution
+preview constrained by the paper's published dimensions and `0.1 rad/s` initial
+rotation, with a pressure outlet). It sets domain,
 rotation, and a `p = 0` drain for you.
 
 To approximate one by hand: a **Liquid** pool given a **solid-body rotation**

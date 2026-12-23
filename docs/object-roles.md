@@ -55,7 +55,9 @@ A closed mesh that **removes fluid**. Two modes:
   correct open boundary for a drain/outlet; it must touch a Domain boundary.
 
 Use **Volume** for "make this fluid disappear here"; use **Pressure** for "the
-tank has a real hole to the outside".
+tank has a real hole to the outside". The pressure outlet opens only the covered
+exterior Domain faces, and removes particles after they cross. It is the closer
+analog for the bottom drain in the paper's whirlpool.
 
 ## Obstacle
 
@@ -70,6 +72,10 @@ correctly rather than blocking a whole cell.
 Combined transform-plus-deformation uses the rigid-velocity path. Topology
 changes have no deformation velocity. Resume re-samples animated motion and may
 differ slightly from an uninterrupted bake.
+
+Moving walls are prescribed kinematic boundaries, not two-way rigid-body/FSI.
+They are sampled once per output frame; raise scene FPS when fast mechanisms
+need finer boundary-motion sampling.
 
 ## Force Field
 
@@ -103,3 +109,35 @@ A typical scene: one **Domain**, one **Liquid** pool or one **Inflow** source,
 optional **Obstacles** to interact with, an optional **Outflow** so the domain
 does not simply fill up, and optional **Force Fields** for art direction. The
 [recipes](recipes.md) page shows concrete combinations.
+
+## Source velocity fields in detail
+
+For each **Liquid** or **Inflow** object, choose **Solid Body Rotation** to
+sample the actual jittered particles with
+`u(x) = v_linear + omega × (x - center)`. The center and axis are entered in
+Blender world coordinates. The axis is normalized, the signed angular speed
+is in radians per scene second, and positive speed follows the right-hand
+rule. The linear velocity is superposed on the rotation. Field sampling uses
+a deterministic host-float32 path, so a fixed seed produces the same initial
+particle positions and velocities on CPU and CUDA.
+
+An inflow may also be restricted to inclusive evolved **Start Frame / End
+Frame** outputs. The cache's first frame is a pre-step snapshot; subsequent
+frames receive emission during their preceding simulation interval. Scheduling
+is checkpoint-safe because it is derived from the restored solver clock. The
+solver splits a global step at an inflow's exact start time, including a start
+inside an output-frame interval, and checks each active source before every
+global simulation step. A cell below half its target PPC receives a full PPC
+packet. Refill does not occur at each RK advection substep and does not turn the
+source into a prescribed volume-flow or pressure/head boundary.
+
+With the paper's vertical axis mapped through Blender's world origin, its
+whirlpool initialization is represented by center `(0, 0, 0)`, axis `+Z`,
+zero linear velocity, and angular speed `0.1 rad/s`. This reproduces the
+published initial velocity field. Version 0.7 also provides an approximate
+whirlpool preview with the published `200 x 200 x 80 m` domain proportions
+and an authored `20 m` diameter by `10 m` bottom outlet mesh. The solver uses
+the mesh's circular boundary footprint; its displayed `10 m` length is
+reference geometry, not a simulated conduit. Fill height, resolution,
+duration, and unpublished production details are explicit preview choices,
+so this is not presented as an exact reproduction.
