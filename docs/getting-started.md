@@ -2,8 +2,7 @@
 
 ## 1. Install the add-on
 
-ST-FLIP is a Blender **extension** for Blender 4.2+. This guide follows the
-current v0.24.0 release and source.
+ST-FLIP is a Blender **extension** for Blender 4.2+.
 
 Download the packaged release or build current source, then install its `.zip`
 via *Edit → Preferences → Get Extensions → Install from Disk*. See the
@@ -43,6 +42,17 @@ The quickest possible result:
 
 That is the whole loop: **setup → save → bake → scrub**.
 
+### What the one-click setups change
+
+One-click setups replace generated setup objects, clear this scene's owned
+bake, and may change scene-global units, gravity, FPS, and frame range. When a
+bake exists Blender asks for confirmation because the disk-cache deletion
+cannot be restored by Undo. Use a new scene or save first if those settings
+matter. Editing the Jet Preview's
+domain, resolution, FPS, source speed, or plate dimensions breaks its authored
+one-cell / 16-cells-per-frame ratios; current values and an intact/modified flag
+are recorded in the next bake's metadata.
+
 ## 4. Build a scene by hand
 
 When you want your own geometry instead of a preset:
@@ -76,13 +86,39 @@ The full role system is covered in [object-roles](object-roles.md).
   are resumable.
 - **Free** (trash icon) clears the cache for a fresh start.
 
-Resume requires a scene-owned schema-v2 checkpoint from the same add-on
+Resume requires a scene-owned schema-v3 checkpoint from the same add-on
 version, the same backend, a matching simulation fingerprint, and Scene End
 later than the last committed frame.
 
 Output-only surface and material controls may change; changed Paper MCF
 settings require a surface-cache rebuild. Whitewater restarts after Resume,
 and animated obstacle motion is re-sampled.
+
+### What the cache holds
+
+Every committed frame has a compressed playback frame and an atomic primary-
+solver checkpoint. Resume requires a scene-owned cache, the same add-on
+version, checkpoint schema v3, the same backend and a matching simulation
+fingerprint.
+
+Scene End must be later than the latest committed frame.
+
+Output-only surface and material controls may change; changed Paper MCF
+settings require a surface-cache rebuild. Existing output and metric history
+are preserved.
+
+Raw checkpoints can be much larger than playback frames.
+
+Save the `.blend` before using the default relative cache. An unsaved file has
+no stable base directory, so Bake/Resume asks you to save first; an explicitly
+absolute Cache Directory can be used without saving the scene. Blend-file-relative
+caches (`//...`) are refused in an unsaved file so a later Save As cannot silently
+move the cache path.
+
+The default cache root is namespaced by a persistent scene ID in saved
+`.blend` files, preventing one scene from overwriting or freeing another
+scene's bake. Explicit custom cache paths remain exact and carry ownership
+metadata; foreign caches are readable only by their owning scene.
 
 ## 6. Switch to final/paper-facing settings
 
